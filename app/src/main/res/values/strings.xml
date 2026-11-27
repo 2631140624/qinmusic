@@ -1,0 +1,66 @@
+<resources>
+    <string name="app_name">清音</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_library">资料库</string>
+    <string name="nav_discover">发现音源</string>
+    <string name="nav_search">搜索</string>
+
+    <!-- Library -->
+    <string name="library_title">资料库</string>
+    <string name="action_import">导入</string>
+    <string name="action_import_files">导入本地音频文件</string>
+    <string name="action_import_folder">扫描导入音频文件夹</string>
+    <string name="action_new_playlist">新建歌单</string>
+    <string name="category_local_music">本地音乐</string>
+    <string name="category_offline_cache">离线缓存</string>
+    <string name="category_favorites">喜爱歌曲</string>
+    <string name="category_recently_played">最近播放</string>
+    <string name="section_playlists">我的歌单</string>
+    <string name="section_recent_tracks">最近添加</string>
+    <string name="empty_library_title">开始构建你的极简曲库</string>
+    <string name="empty_library_subtitle">导入手机本地 MP3 / FLAC / WAV 音频，或在「发现音源」探索开源免费曲库并一键离线缓存。</string>
+
+    <!-- Discover & Sources -->
+    <string name="discover_title">发现音源</string>
+    <string name="discover_hero_tag">多开源音源引擎</string>
+    <string name="discover_hero_title">纯粹聆听，自由切换</string>
+    <string name="discover_hero_subtitle">聚合 Audius、Internet Archive、开源电台与自建 Navidrome</string>
+    <string name="discover_featured">精选推荐</string>
+    <string name="discover_trending">热门曲目</string>
+    <string name="discover_retry">重新加载</string>
+    <string name="action_manage_servers">自建音源</string>
+
+    <!-- Search -->
+    <string name="search_title">搜索</string>
+    <string name="search_placeholder">曲目、艺人、电台或本地文件</string>
+    <string name="search_empty_hint">输入关键词跨音源搜索，或在上方切换数据源</string>
+    <string name="search_no_results">未找到相关曲目，试试切换其他开源音源</string>
+
+    <!-- Player -->
+    <string name="player_now_playing">正在播放</string>
+    <string name="player_lyrics">歌词</string>
+    <string name="player_queue">待播列表</string>
+    <string name="player_equalizer">均衡器</string>
+    <string name="player_sleep_timer">睡眠定时</string>
+    <string name="player_cache_offline">离线缓存</string>
+    <string name="player_cached">已缓存</string>
+    <string name="player_live">直播电台</string>
+    <string name="lyrics_loading">正在从 LRCLIB 匹配同步歌词…</string>
+    <string name="lyrics_empty">暂无同步歌词，支持点击右下角刷新或导入本地 LRC 歌词</string>
+    <string name="lyrics_instrumental">纯音乐，请静心欣赏</string>
+
+    <!-- Accessibility -->
+    <string name="cd_play">播放</string>
+    <string name="cd_pause">暂停</string>
+    <string name="cd_previous">上一首</string>
+    <string name="cd_next">下一首</string>
+    <string name="cd_shuffle">随机播放</string>
+    <string name="cd_repeat">循环模式</string>
+    <string name="cd_favorite">收藏</string>
+    <string name="cd_more_options">更多选项</string>
+    <string name="cd_back">返回</string>
+    <string name="cd_collapse">收起播放页</string>
+    <string name="cd_artwork">专辑封面</string>
+    <string name="cd_drag_handle">长按拖拽排序</string>
+</resources>

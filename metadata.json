@@ -1,0 +1,6 @@
+{
+  "name": "清音",
+  "description": "极简多音源本地与离线音乐播放器，遵循 Apple Music 极简美学，支持本地多格式音频导入、Audius / Internet Archive / Radio Browser / Navidrome 多开源音源切换、一键离线缓存、后台无缝播放、大字滚动歌词、拖拽队列排序、均衡器预设与睡眠定时。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
