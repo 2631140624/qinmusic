@@ -36,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -62,14 +63,16 @@ import com.example.data.local.SourceManagerConfig
 import com.example.data.model.MusicSourceType
 import com.example.data.model.OpenProxyProtocol
 import com.example.data.model.ProxyPlatform
+import com.example.data.remote.SourceHealthStatus
+import com.example.data.remote.SourceHealthSummary
 import com.example.ui.theme.OfflineEmerald
-import com.example.viewmodel.AutoProbeUiState
+import com.example.ui.theme.WarmAmber
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SourceSettingsSheet(
     config: SourceManagerConfig,
-    autoProbeState: AutoProbeUiState,
+    sourceHealth: SourceHealthSummary,
     neteasePingStatus: String?,
     qqPingStatus: String?,
     kugouPingStatus: String?,
@@ -79,7 +82,7 @@ fun SourceSettingsSheet(
     onEnableChineseOnly: () -> Unit,
     onEnableAllSources: () -> Unit,
     onSelectBitrate: (Int) -> Unit,
-    onRunAutoProbe: (Boolean) -> Unit,
+    onRunHealthCheck: (Boolean) -> Unit,
     onSaveNeteaseProxy: (OpenProxyProtocol, String) -> Unit,
     onPingNeteaseProxy: (OpenProxyProtocol, String) -> Unit,
     onSaveQqProxy: (OpenProxyProtocol, String) -> Unit,
@@ -111,7 +114,7 @@ fun SourceSettingsSheet(
         mutableStateOf(config.proxySettings.kugouBaseUrl)
     }
 
-    val loggedInCount = ProxyPlatform.entries.count { config.proxySettings.accountFor(it).isLoggedIn }
+    val loggedInCount = ProxyPlatform.loginSupported.count { config.proxySettings.accountFor(it).isLoggedIn }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -165,9 +168,9 @@ fun SourceSettingsSheet(
                 else -> ProxyPlatform.NETEASE
             }
             val preferredDraftUrl = when (preferredLoginPlatform) {
-                ProxyPlatform.NETEASE -> neteaseUrl
                 ProxyPlatform.QQ -> qqUrl
                 ProxyPlatform.KUGOU -> kugouUrl
+                else -> neteaseUrl
             }
             Surface(
                 onClick = { onOpenProxyLogin(preferredLoginPlatform, preferredDraftUrl) },
@@ -222,58 +225,87 @@ fun SourceSettingsSheet(
                 }
             }
 
-            // Smart Lowest-Latency Auto-Probe Banner (respects user-saved configs)
+            // Source Connection Health Check Dashboard Card
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("source_health_dashboard_card")
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (autoProbeState.isProbing) {
-                        CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Speed,
-                            contentDescription = null,
-                            tint = OfflineEmerald,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "启动自动择优（自定义配置优先）",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = autoProbeState.summaryText
-                                ?: "未手动保存的平台会在启动时自动轮询测速，优选最低延迟可用节点",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(
-                        onClick = { onRunAutoProbe(false) },
-                        enabled = !autoProbeState.isProbing,
-                        modifier = Modifier.testTag("run_auto_probe_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("立即测速")
+                        if (sourceHealth.isChecking) {
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Speed,
+                                contentDescription = null,
+                                tint = OfflineEmerald,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "音源连接健康度检查（启动自动择优）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = sourceHealth.summaryText
+                                    ?: "启动时自动轮询全部已配置开源音源，按响应延迟排序并将最快可用音源设为默认",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(
+                            onClick = { onRunHealthCheck(false) },
+                            enabled = !sourceHealth.isChecking,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("run_health_check_button")
+                        ) {
+                            Text(if (sourceHealth.isChecking) "体检中" else "立即体检")
+                        }
+                    }
+
+                    if (sourceHealth.isChecking && sourceHealth.totalCount > 0) {
+                        val progress = (sourceHealth.checkedCount.toFloat() / sourceHealth.totalCount.toFloat())
+                            .coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                        )
                     }
                 }
             }
 
-            // Section 1: Quick Chinese Source Switcher
+            // Section 1: Latency-Ranked Source Health Leaderboard & Quick Switcher
+            val rankedEnabledSources = remember(config.enabledSources, sourceHealth.sortedSources, sourceHealth.results) {
+                val enabledSet = config.enabledSources.toSet()
+                val sortedFromHealth = sourceHealth.sortedSources.filter { it in enabledSet }
+                val remaining = config.enabledSources.filter { it !in sortedFromHealth }
+                (sortedFromHealth + remaining).ifEmpty { config.enabledSources }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -281,7 +313,7 @@ fun SourceSettingsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "快捷中文音源切换",
+                        text = "音源延迟排行与切换",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -317,8 +349,25 @@ fun SourceSettingsSheet(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MusicSourceType.chineseOnlineSources.forEach { source ->
+                    rankedEnabledSources.forEachIndexed { index, source ->
                         val isActive = config.activeSourceValid == source
+                        val health = sourceHealth.results[source]
+                        val isFastest = sourceHealth.fastestSource == source && health?.isAvailable == true
+                        val statusBadgeColor = when (health?.status) {
+                            SourceHealthStatus.HEALTHY -> OfflineEmerald
+                            SourceHealthStatus.DEGRADED -> WarmAmber
+                            SourceHealthStatus.UNREACHABLE -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val statusLabel = when (health?.status) {
+                            SourceHealthStatus.HEALTHY -> "${health.latencyMs ?: 0}ms"
+                            SourceHealthStatus.DEGRADED -> "${health.latencyMs ?: 0}ms · 较慢"
+                            SourceHealthStatus.CHECKING -> "测速中"
+                            SourceHealthStatus.UNREACHABLE -> "不可用"
+                            SourceHealthStatus.UNCONFIGURED -> "未配置"
+                            null -> "待检测"
+                        }
+
                         Surface(
                             onClick = { onSelectActiveSource(source) },
                             color = if (isActive) {
@@ -340,6 +389,25 @@ fun SourceSettingsSheet(
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                // Latency Rank Indicator
+                                Surface(
+                                    color = if (isFastest) {
+                                        OfflineEmerald.copy(alpha = 0.18f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "#${index + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isFastest) OfflineEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
@@ -350,42 +418,76 @@ fun SourceSettingsSheet(
                                                 MaterialTheme.colorScheme.primary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurface
-                                            }
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        if (source == MusicSourceType.NETEASE_PROXY ||
-                                            source == MusicSourceType.QQ_PROXY ||
-                                            source == MusicSourceType.KUGOU_PROXY
-                                        ) {
+                                        if (isFastest) {
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Surface(
-                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                                color = OfflineEmerald.copy(alpha = 0.16f),
                                                 shape = RoundedCornerShape(6.dp)
                                             ) {
                                                 Text(
-                                                    text = "MIT 反代",
+                                                    text = "最快默认",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = OfflineEmerald,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(2.dp))
+                                    val subInfo = health?.let { h ->
+                                        listOf(h.endpointLabel, h.detail)
+                                            .filter { it.isNotBlank() }
+                                            .distinct()
+                                            .joinToString(" · ")
+                                    }.orEmpty().ifBlank { source.description }
                                     Text(
-                                        text = source.description,
+                                        text = subInfo,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(10.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                // Latency / Status Pill
+                                Surface(
+                                    color = statusBadgeColor.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (health?.status == SourceHealthStatus.CHECKING) {
+                                            CircularProgressIndicator(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                strokeWidth = 1.5.dp,
+                                                modifier = Modifier.size(10.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                        }
+                                        Text(
+                                            text = statusLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = statusBadgeColor
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
                                 if (isActive) {
                                     Icon(
                                         imageVector = Icons.Rounded.CheckCircle,
                                         contentDescription = "当前音源",
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 } else {
                                     Text(

@@ -38,9 +38,9 @@ class ProxyAutoProber(
     baseClient: OkHttpClient
 ) {
     private val probeClient: OkHttpClient = baseClient.newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .callTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
         .build()
 
     fun candidatesFor(platform: ProxyPlatform): List<ProxyCandidate> = when (platform) {
@@ -68,6 +68,26 @@ class ProxyAutoProber(
             ProxyCandidate(OpenProxyProtocol.METING, "https://api.qijieya.cn/meting/", "Qijieya Meting"),
             ProxyCandidate(OpenProxyProtocol.KUGOU_API, "https://kugou-music-api.vercel.app", "KuGouApi Vercel")
         )
+
+        ProxyPlatform.KUWO, ProxyPlatform.MIGU -> listOf(
+            ProxyCandidate(OpenProxyProtocol.GDSTUDIO, "https://music-api.gdstudio.xyz/api.php", "GDStudio 聚合"),
+            ProxyCandidate(OpenProxyProtocol.METING, "https://api.injahow.cn/meting/", "Injahow Meting"),
+            ProxyCandidate(OpenProxyProtocol.METING, "https://meting.qjqq.cn/", "QJQQ Meting"),
+            ProxyCandidate(OpenProxyProtocol.METING, "https://api.qijieya.cn/meting/", "Qijieya Meting")
+        )
+    }
+
+    /**
+     * Probes a single user-configured reverse-proxy endpoint without altering saved configuration.
+     */
+    suspend fun probeConfiguredEndpoint(
+        platform: ProxyPlatform,
+        protocol: OpenProxyProtocol,
+        baseUrl: String,
+        label: String = protocol.displayName
+    ): ProxyProbeSuccess? = withContext(Dispatchers.IO) {
+        val clean = baseUrl.trim().ifBlank { protocol.defaultEndpoint }
+        probeSingle(platform, ProxyCandidate(protocol = protocol, baseUrl = clean, label = label))
     }
 
     /**

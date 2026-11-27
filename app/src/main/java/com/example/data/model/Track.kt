@@ -46,6 +46,22 @@ enum class MusicSourceType(
         supportsOfflineCache = true,
         isChineseSource = true
     ),
+    KUWO_PROXY(
+        id = "kuwo_proxy",
+        displayName = "酷我开源代理",
+        shortName = "酷我",
+        description = "GD / Meting 聚合开源反代，华语完整版曲目覆盖广、支持 320k 与无损",
+        supportsOfflineCache = true,
+        isChineseSource = true
+    ),
+    MIGU_PROXY(
+        id = "migu_proxy",
+        displayName = "咪咕开源代理",
+        shortName = "咪咕",
+        description = "GD / Meting 聚合开源反代，华语流行与经典完整曲库丰富",
+        supportsOfflineCache = true,
+        isChineseSource = true
+    ),
     CHINESE_RADIO(
         id = "cn_radio",
         displayName = "华语开源电台",
@@ -110,6 +126,8 @@ enum class MusicSourceType(
         val onlineSources: List<MusicSourceType> = listOf(
             NETEASE_PROXY,
             QQ_PROXY,
+            KUWO_PROXY,
+            MIGU_PROXY,
             KUGOU_PROXY,
             CHINESE_RADIO,
             CHINESE_ARCHIVE,
@@ -175,6 +193,7 @@ enum class OpenProxyProtocol(
         val neteaseSupported: List<OpenProxyProtocol> = listOf(GDSTUDIO, METING, NETEASE_ENHANCED)
         val qqSupported: List<OpenProxyProtocol> = listOf(GDSTUDIO, METING, QQ_MUSIC_API)
         val kugouSupported: List<OpenProxyProtocol> = listOf(GDSTUDIO, METING, KUGOU_API)
+        val kuwoMiguSupported: List<OpenProxyProtocol> = listOf(GDSTUDIO, METING)
     }
 }
 
@@ -186,7 +205,8 @@ enum class ProxyPlatform(
     val loginProtocol: OpenProxyProtocol,
     val appLaunchUri: String,
     val webLoginUrl: String,
-    val cookieExample: String
+    val cookieExample: String,
+    val supportsAccountLogin: Boolean = true
 ) {
     NETEASE(
         id = "netease",
@@ -196,7 +216,8 @@ enum class ProxyPlatform(
         loginProtocol = OpenProxyProtocol.NETEASE_ENHANCED,
         appLaunchUri = "orpheus://",
         webLoginUrl = "https://music.163.com/#/login",
-        cookieExample = "MUSIC_U=xxxx; __csrf=xxxx"
+        cookieExample = "MUSIC_U=xxxx; __csrf=xxxx",
+        supportsAccountLogin = true
     ),
     QQ(
         id = "tencent",
@@ -206,7 +227,8 @@ enum class ProxyPlatform(
         loginProtocol = OpenProxyProtocol.QQ_MUSIC_API,
         appLaunchUri = "qqmusic://",
         webLoginUrl = "https://y.qq.com/",
-        cookieExample = "uin=xxxx; qm_keyst=xxxx"
+        cookieExample = "uin=xxxx; qm_keyst=xxxx",
+        supportsAccountLogin = true
     ),
     KUGOU(
         id = "kugou",
@@ -216,8 +238,35 @@ enum class ProxyPlatform(
         loginProtocol = OpenProxyProtocol.KUGOU_API,
         appLaunchUri = "kugou://",
         webLoginUrl = "https://www.kugou.com/",
-        cookieExample = "token=xxxx; userid=xxxx"
+        cookieExample = "token=xxxx; userid=xxxx",
+        supportsAccountLogin = true
+    ),
+    KUWO(
+        id = "kuwo",
+        displayName = "酷我音乐",
+        shortName = "酷我",
+        sourceType = MusicSourceType.KUWO_PROXY,
+        loginProtocol = OpenProxyProtocol.GDSTUDIO,
+        appLaunchUri = "kwplayer://",
+        webLoginUrl = "https://www.kuwo.cn/",
+        cookieExample = "",
+        supportsAccountLogin = false
+    ),
+    MIGU(
+        id = "migu",
+        displayName = "咪咕音乐",
+        shortName = "咪咕",
+        sourceType = MusicSourceType.MIGU_PROXY,
+        loginProtocol = OpenProxyProtocol.GDSTUDIO,
+        appLaunchUri = "migumusic://",
+        webLoginUrl = "https://music.migu.cn/",
+        cookieExample = "",
+        supportsAccountLogin = false
     );
+
+    companion object {
+        val loginSupported: List<ProxyPlatform> = entries.filter { it.supportsAccountLogin }
+    }
 }
 
 @Entity(tableName = "tracks")

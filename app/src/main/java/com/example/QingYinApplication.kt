@@ -18,6 +18,7 @@ import com.example.data.remote.OpenSubsonicSourceProvider
 import com.example.data.remote.ProxyAuthClient
 import com.example.data.remote.ProxyAutoProber
 import com.example.data.remote.RadioBrowserSourceProvider
+import com.example.data.remote.SourceHealthChecker
 import com.example.data.repository.MusicRepository
 import com.example.player.EqualizerController
 import com.example.player.PlaybackManager
@@ -51,6 +52,16 @@ class AppContainer(application: Application) {
         okHttpClient = okHttpClient,
         configManager = sourceConfigManager
     )
+    private val kuwoProxyProvider = OpenProxyMusicSourceProvider(
+        sourceType = MusicSourceType.KUWO_PROXY,
+        okHttpClient = okHttpClient,
+        configManager = sourceConfigManager
+    )
+    private val miguProxyProvider = OpenProxyMusicSourceProvider(
+        sourceType = MusicSourceType.MIGU_PROXY,
+        okHttpClient = okHttpClient,
+        configManager = sourceConfigManager
+    )
     private val kugouProxyProvider = OpenProxyMusicSourceProvider(
         sourceType = MusicSourceType.KUGOU_PROXY,
         okHttpClient = okHttpClient,
@@ -65,16 +76,27 @@ class AppContainer(application: Application) {
     private val subsonicProvider = OpenSubsonicSourceProvider(okHttpClient, musicDao)
     private val lrcLibClient = LrcLibClient(okHttpClient)
 
+    private val sourceHealthChecker = SourceHealthChecker(
+        baseClient = okHttpClient,
+        sourceConfigManager = sourceConfigManager,
+        proxyAutoProber = proxyAutoProber,
+        musicDao = musicDao,
+        subsonicProvider = subsonicProvider
+    )
+
     val musicRepository: MusicRepository = MusicRepository(
         musicDao = musicDao,
         preferencesRepository = preferencesRepository,
         sourceConfigManager = sourceConfigManager,
         proxyAuthClient = proxyAuthClient,
         proxyAutoProber = proxyAutoProber,
+        sourceHealthChecker = sourceHealthChecker,
         localAudioImporter = localAudioImporter,
         offlineCacheManager = offlineCacheManager,
         neteaseProxyProvider = neteaseProxyProvider,
         qqProxyProvider = qqProxyProvider,
+        kuwoProxyProvider = kuwoProxyProvider,
+        miguProxyProvider = miguProxyProvider,
         kugouProxyProvider = kugouProxyProvider,
         chineseCatalogProvider = chineseCatalogProvider,
         chineseRadioProvider = chineseRadioProvider,

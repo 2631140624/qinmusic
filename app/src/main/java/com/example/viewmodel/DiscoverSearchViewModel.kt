@@ -10,6 +10,7 @@ import com.example.data.model.ProxyPlatform
 import com.example.data.model.SubsonicServerEntity
 import com.example.data.model.TrackEntity
 import com.example.data.remote.QrPollResult
+import com.example.data.remote.SourceHealthSummary
 import com.example.data.repository.MusicRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,6 +37,8 @@ enum class SearchScope(val label: String, val sourceType: MusicSourceType?) {
     ALL("全部音源", null),
     NETEASE("网易云", MusicSourceType.NETEASE_PROXY),
     QQ("QQ音乐", MusicSourceType.QQ_PROXY),
+    KUWO("酷我", MusicSourceType.KUWO_PROXY),
+    MIGU("咪咕", MusicSourceType.MIGU_PROXY),
     KUGOU("酷狗", MusicSourceType.KUGOU_PROXY),
     CHINESE_RADIO("华语电台", MusicSourceType.CHINESE_RADIO),
     CHINESE_ARCHIVE("民乐档案", MusicSourceType.CHINESE_ARCHIVE),
@@ -76,11 +79,6 @@ data class ProxyLoginUiState(
     val authorizedJustNow: Boolean = false
 )
 
-data class AutoProbeUiState(
-    val isProbing: Boolean = false,
-    val summaryText: String? = null
-)
-
 class DiscoverSearchViewModel(
     private val repository: MusicRepository
 ) : ViewModel() {
@@ -118,8 +116,8 @@ class DiscoverSearchViewModel(
     private val _proxyLoginState = MutableStateFlow(ProxyLoginUiState())
     val proxyLoginState: StateFlow<ProxyLoginUiState> = _proxyLoginState.asStateFlow()
 
-    private val _autoProbeState = MutableStateFlow(AutoProbeUiState())
-    val autoProbeState: StateFlow<AutoProbeUiState> = _autoProbeState.asStateFlow()
+    private val _sourceHealthState = MutableStateFlow(SourceHealthSummary())
+    val sourceHealthState: StateFlow<SourceHealthSummary> = _sourceHealthState.asStateFlow()
 
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val message: SharedFlow<String> = _message.asSharedFlow()
@@ -127,76 +125,108 @@ class DiscoverSearchViewModel(
     private var discoverJob: Job? = null
     private var searchJob: Job? = null
     private var qrPollJob: Job? = null
-    private var autoProbeJob: Job? = null
+    private var healthCheckJob: Job? = null
+    private var userManuallySelectedSource: Boolean = false
 
     init {
         viewModelScope.launch {
             val savedConfig = repository.sourceConfigFlow.first()
-            selectSource(savedConfig.activeSourceValid, persist = false)
-            // Startup auto-probe: only probes platforms the user has NOT manually saved
-            runProxyAutoProbe(forceAll = false, showToast = false)
+            val initialSource = savedConfig.activeSourceValid
+            // Prepare genres immediately so UI renders cleanly with zero layout jump
+            val initialGenres = repository.getGenresForSource(initialSource)
+            _discoverState.value = DiscoverUiState(
+                activeSource = initialSource,
+                genres = initialGenres,
+                selectedGenre = initialGenres.firstOrNull().orEmpty(),
+                feedState = TrackFeedUiState.Loading
+            )
+            // Startup health check races all configured open-source music sources,
+            // activates the fastest responding healthy source as default immediately,
+            // and persists the latency-sorted ranking.
+            runSourceHealthCheck(
+                forceReprobeProxies = false,
+                applyFastestAsDefault = true,
+                showToast = false,
+                isStartup = true
+            )
         }
     }
 
-    fun runProxyAutoProbe(forceAll: Boolean = false, showToast: Boolean = true) {
-        autoProbeJob?.cancel()
-        autoProbeJob = viewModelScope.launch {
-            val beforeConfig = repository.sourceConfigManager.currentConfig()
-            val settings = beforeConfig.proxySettings
-            val unconfiguredPlatforms = ProxyPlatform.entries.filter { forceAll || !settings.isUserConfigured(it) }
-            if (unconfiguredPlatforms.isEmpty()) {
-                _autoProbeState.value = AutoProbeUiState(
-                    isProbing = false,
-                    summaryText = "已优先启用你保存的自定义反代配置"
-                )
-                if (showToast) {
-                    _message.tryEmit("当前均已使用自定义配置；如需重新测速可先「恢复默认」")
-                }
-                return@launch
-            }
+    fun runSourceHealthCheck(
+        forceReprobeProxies: Boolean = false,
+        applyFastestAsDefault: Boolean = true,
+        showToast: Boolean = true,
+        isStartup: Boolean = false
+    ) {
+        healthCheckJob?.cancel()
+        if (!isStartup && applyFastestAsDefault) {
+            userManuallySelectedSource = false
+        }
+        healthCheckJob = viewModelScope.launch {
+            var startupFeedTriggered = false
+            var startupChosenSource: MusicSourceType? = null
 
-            _autoProbeState.value = AutoProbeUiState(
-                isProbing = true,
-                summaryText = "正在轮询测速 ${unconfiguredPlatforms.joinToString("/") { it.shortName }} 反代节点…"
+            val finalSummary = repository.runSourceHealthCheck(
+                forceReprobeProxies = forceReprobeProxies,
+                onProgress = { progress ->
+                    _sourceHealthState.value = progress
+
+                    // On startup, don't wait for slow/timed-out sources: as soon as the very first
+                    // healthy source responds (lowest latency winner), immediately switch to it
+                    // and load its Discover feed for snappy first-screen rendering.
+                    if (isStartup && applyFastestAsDefault && !startupFeedTriggered && !userManuallySelectedSource) {
+                        val fastestSoFar = progress.fastestSource
+                        if (fastestSoFar != null) {
+                            startupFeedTriggered = true
+                            startupChosenSource = fastestSoFar
+                            selectSourceInternal(fastestSoFar, persist = false)
+                        }
+                    }
+                }
             )
 
-            val winners = repository.autoProbeProxies(forceAll = forceAll)
-            val keptCount = ProxyPlatform.entries.size - unconfiguredPlatforms.size
+            _sourceHealthState.value = finalSummary
 
-            val summary = if (winners.isNotEmpty()) {
-                val detail = winners.entries.joinToString(" · ") { (plat, res) ->
-                    "${plat.shortName} ${res.latencyMs}ms"
-                }
-                val suffix = if (keptCount > 0) "（其余沿用自定义）" else ""
-                "已自动优选最低延迟节点：$detail$suffix"
-            } else {
-                "未探测到更快的公共节点，保持现有反代配置"
-            }
+            val fastest = finalSummary.fastestSource
+            val shouldSetDefault = applyFastestAsDefault && !userManuallySelectedSource && fastest != null
 
-            _autoProbeState.value = AutoProbeUiState(
-                isProbing = false,
-                summaryText = summary
+            // Persist the latency-sorted source ranking (and fastest default if eligible)
+            repository.sourceConfigManager.saveHealthRanking(
+                orderedSources = finalSummary.sortedSources,
+                defaultFastestSource = if (shouldSetDefault) fastest else null
             )
 
-            if (showToast && winners.isNotEmpty()) {
-                _message.tryEmit(summary)
-            }
-
-            // Refresh active discover feed if its proxy was upgraded or had failed while waiting
-            val activeSource = _discoverState.value.activeSource
-            val activeWinner = winners.values.firstOrNull { it.platform.sourceType == activeSource }
-            if (activeWinner != null) {
-                val prevUrl = settings.baseUrlFor(activeWinner.platform)
-                val prevProto = settings.protocolFor(activeWinner.platform)
+            if (shouldSetDefault && fastest != null) {
+                val currentActive = _discoverState.value.activeSource
                 val feedFailed = _discoverState.value.feedState is TrackFeedUiState.Error
-                if (feedFailed || prevUrl != activeWinner.baseUrl || prevProto != activeWinner.protocol) {
-                    refreshDiscover()
+                val needsLoad = !startupFeedTriggered || currentActive != fastest || feedFailed
+                if (needsLoad) {
+                    selectSourceInternal(fastest, persist = false)
+                } else if (startupChosenSource != null) {
+                    // Already loading/loaded the exact fastest source; just ensure preferences sync
+                    repository.setActiveSource(fastest)
                 }
+            } else if (isStartup && !startupFeedTriggered && !userManuallySelectedSource) {
+                // No online source responded during startup probe; fall back to saved active source
+                // so the Discover screen displays a clear error + retry/settings prompt.
+                val fallback = repository.sourceConfigManager.currentConfig().activeSourceValid
+                selectSourceInternal(fallback, persist = false)
+            }
+
+            if (showToast) {
+                finalSummary.summaryText?.let { _message.tryEmit(it) }
             }
         }
     }
 
     fun selectSource(source: MusicSourceType, persist: Boolean = true) {
+        if (persist) {
+            userManuallySelectedSource = true
+        }
+        selectSourceInternal(source, persist = persist)
+    }
+
+    private fun selectSourceInternal(source: MusicSourceType, persist: Boolean) {
         val genres = repository.getGenresForSource(source)
         val firstGenre = genres.firstOrNull().orEmpty()
         _discoverState.value = DiscoverUiState(
@@ -257,15 +287,25 @@ class DiscoverSearchViewModel(
         viewModelScope.launch {
             repository.sourceConfigManager.enableChineseSourcesOnly()
             val updated = repository.sourceConfigManager.currentConfig()
-            selectSource(updated.activeSourceValid, persist = false)
-            _message.tryEmit("已切换为纯中文音源模式")
+            selectSourceInternal(updated.activeSourceValid, persist = false)
+            _message.tryEmit("已切换为纯中文音源模式，正在按延迟重排…")
+            runSourceHealthCheck(
+                forceReprobeProxies = false,
+                applyFastestAsDefault = true,
+                showToast = false
+            )
         }
     }
 
     fun enableAllSources() {
         viewModelScope.launch {
             repository.sourceConfigManager.enableAllSources()
-            _message.tryEmit("已开启全部中文及国际开源音源")
+            _message.tryEmit("已开启全部开源音源，正在检测连接健康度…")
+            runSourceHealthCheck(
+                forceReprobeProxies = false,
+                applyFastestAsDefault = false,
+                showToast = false
+            )
         }
     }
 
@@ -342,9 +382,14 @@ class DiscoverSearchViewModel(
             _neteasePingStatus.value = null
             _qqPingStatus.value = null
             _kugouPingStatus.value = null
-            selectSource(MusicSourceType.NETEASE_PROXY, persist = false)
-            _message.tryEmit("已恢复默认配置，正在重新测速优选反代节点…")
-            runProxyAutoProbe(forceAll = false, showToast = false)
+            userManuallySelectedSource = false
+            _message.tryEmit("已恢复默认配置，正在重新体检全部音源并按延迟排序…")
+            runSourceHealthCheck(
+                forceReprobeProxies = false,
+                applyFastestAsDefault = true,
+                showToast = true,
+                isStartup = false
+            )
         }
     }
 
@@ -394,6 +439,11 @@ class DiscoverSearchViewModel(
             }
 
             val session = sessionResult.getOrThrow()
+            val scanPrompt = if (session.isDirectPtLogin) {
+                "已通过 QQ 官方直连通道生成二维码，请使用手机 QQ 扫码确认授权"
+            } else {
+                "请使用手机 ${platform.displayName} 扫码，或点击下方「直接唤起 App」确认授权"
+            }
             _proxyLoginState.update {
                 it.copy(
                     isLoadingQr = false,
@@ -401,7 +451,7 @@ class DiscoverSearchViewModel(
                     qrUrl = session.qrUrl,
                     isError = false,
                     isPolling = true,
-                    statusText = "请使用手机 ${platform.displayName} 扫码，或点击下方「直接唤起 App」确认授权"
+                    statusText = scanPrompt
                 )
             }
 
@@ -508,6 +558,7 @@ class DiscoverSearchViewModel(
             ProxyPlatform.NETEASE -> repository.sourceConfigManager.updateNeteaseProxy(OpenProxyProtocol.NETEASE_ENHANCED, baseUrl)
             ProxyPlatform.QQ -> repository.sourceConfigManager.updateQqProxy(OpenProxyProtocol.QQ_MUSIC_API, baseUrl)
             ProxyPlatform.KUGOU -> repository.sourceConfigManager.updateKugouProxy(OpenProxyProtocol.KUGOU_API, baseUrl)
+            ProxyPlatform.KUWO, ProxyPlatform.MIGU -> Unit
         }
     }
 
@@ -604,7 +655,7 @@ class DiscoverSearchViewModel(
     override fun onCleared() {
         super.onCleared()
         qrPollJob?.cancel()
-        autoProbeJob?.cancel()
+        healthCheckJob?.cancel()
     }
 
     class Factory(

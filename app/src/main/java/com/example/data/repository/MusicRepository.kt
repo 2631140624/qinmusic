@@ -31,6 +31,8 @@ import com.example.data.remote.ProxyAuthClient
 import com.example.data.remote.ProxyAutoProber
 import com.example.data.remote.ProxyProbeSuccess
 import com.example.data.remote.RadioBrowserSourceProvider
+import com.example.data.remote.SourceHealthChecker
+import com.example.data.remote.SourceHealthSummary
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -44,10 +46,13 @@ class MusicRepository(
     val sourceConfigManager: MusicSourceConfigManager,
     val proxyAuthClient: ProxyAuthClient,
     private val proxyAutoProber: ProxyAutoProber,
+    private val sourceHealthChecker: SourceHealthChecker,
     private val localAudioImporter: LocalAudioImporter,
     private val offlineCacheManager: OfflineCacheManager,
     private val neteaseProxyProvider: OpenProxyMusicSourceProvider,
     private val qqProxyProvider: OpenProxyMusicSourceProvider,
+    private val kuwoProxyProvider: OpenProxyMusicSourceProvider,
+    private val miguProxyProvider: OpenProxyMusicSourceProvider,
     private val kugouProxyProvider: OpenProxyMusicSourceProvider,
     private val chineseCatalogProvider: ChineseCatalogSourceProvider,
     private val chineseRadioProvider: ChineseRadioSourceProvider,
@@ -61,6 +66,8 @@ class MusicRepository(
     private val providers: Map<MusicSourceType, MusicSourceProvider> = mapOf(
         MusicSourceType.NETEASE_PROXY to neteaseProxyProvider,
         MusicSourceType.QQ_PROXY to qqProxyProvider,
+        MusicSourceType.KUWO_PROXY to kuwoProxyProvider,
+        MusicSourceType.MIGU_PROXY to miguProxyProvider,
         MusicSourceType.KUGOU_PROXY to kugouProxyProvider,
         MusicSourceType.CHINESE_CATALOG to chineseCatalogProvider,
         MusicSourceType.CHINESE_RADIO to chineseRadioProvider,
@@ -107,6 +114,8 @@ class MusicRepository(
 
     private fun proxyProviderFor(sourceType: MusicSourceType): OpenProxyMusicSourceProvider = when (sourceType) {
         MusicSourceType.QQ_PROXY -> qqProxyProvider
+        MusicSourceType.KUWO_PROXY -> kuwoProxyProvider
+        MusicSourceType.MIGU_PROXY -> miguProxyProvider
         MusicSourceType.KUGOU_PROXY -> kugouProxyProvider
         else -> neteaseProxyProvider
     }
@@ -143,6 +152,23 @@ class MusicRepository(
         winners
     }
 
+    /**
+     * Runs a concurrent health & latency check across all enabled open-source music sources,
+     * emitting live progress snapshots and returning the final latency-sorted summary.
+     */
+    suspend fun runSourceHealthCheck(
+        forceReprobeProxies: Boolean = false,
+        onProgress: suspend (SourceHealthSummary) -> Unit = {}
+    ): SourceHealthSummary {
+        val enabled = sourceConfigManager.currentConfig().enabledSources
+            .ifEmpty { MusicSourceType.onlineSources }
+        return sourceHealthChecker.checkAllSources(
+            sources = enabled,
+            forceReprobeProxies = forceReprobeProxies,
+            onProgress = onProgress
+        )
+    }
+
     fun getGenresForSource(source: MusicSourceType): List<String> =
         providers[source]?.getGenres().orEmpty()
 
@@ -164,38 +190,23 @@ class MusicRepository(
     suspend fun searchAllSources(query: String): List<TrackEntity> = coroutineScope {
         val clean = query.trim()
         if (clean.isBlank()) return@coroutineScope emptyList()
-        val enabled = sourceConfigManager.currentConfig().enabledSources.toSet()
+        val orderedEnabled = sourceConfigManager.currentConfig().enabledSources
         val tasks = mutableListOf(async { musicDao.searchLocalLibrary(clean) })
 
-        if (MusicSourceType.NETEASE_PROXY in enabled) {
-            tasks += async { neteaseProxyProvider.search(clean).getOrDefault(emptyList()).take(10) }
-        }
-        if (MusicSourceType.QQ_PROXY in enabled) {
-            tasks += async { qqProxyProvider.search(clean).getOrDefault(emptyList()).take(10) }
-        }
-        if (MusicSourceType.KUGOU_PROXY in enabled) {
-            tasks += async { kugouProxyProvider.search(clean).getOrDefault(emptyList()).take(10) }
-        }
-        if (MusicSourceType.CHINESE_CATALOG in enabled) {
-            tasks += async { chineseCatalogProvider.search(clean).getOrDefault(emptyList()).take(10) }
-        }
-        if (MusicSourceType.CHINESE_RADIO in enabled) {
-            tasks += async { chineseRadioProvider.search(clean).getOrDefault(emptyList()).take(5) }
-        }
-        if (MusicSourceType.CHINESE_ARCHIVE in enabled) {
-            tasks += async { chineseArchiveProvider.search(clean).getOrDefault(emptyList()).take(5) }
-        }
-        if (MusicSourceType.AUDIUS in enabled) {
-            tasks += async { audiusProvider.search(clean).getOrDefault(emptyList()).take(6) }
-        }
-        if (MusicSourceType.INTERNET_ARCHIVE in enabled) {
-            tasks += async { archiveProvider.search(clean).getOrDefault(emptyList()).take(5) }
-        }
-        if (MusicSourceType.RADIO_BROWSER in enabled) {
-            tasks += async { radioProvider.search(clean).getOrDefault(emptyList()).take(5) }
-        }
-        if (MusicSourceType.OPENSUBSONIC in enabled) {
-            tasks += async { subsonicProvider.search(clean).getOrDefault(emptyList()).take(8) }
+        orderedEnabled.forEach { source ->
+            val provider = providers[source] ?: return@forEach
+            val limit = when (source) {
+                MusicSourceType.NETEASE_PROXY,
+                MusicSourceType.QQ_PROXY,
+                MusicSourceType.KUWO_PROXY,
+                MusicSourceType.MIGU_PROXY,
+                MusicSourceType.KUGOU_PROXY,
+                MusicSourceType.CHINESE_CATALOG -> 10
+                MusicSourceType.OPENSUBSONIC -> 8
+                MusicSourceType.AUDIUS -> 6
+                else -> 5
+            }
+            tasks += async { provider.search(clean).getOrDefault(emptyList()).take(limit) }
         }
 
         enrichWithLocalFlags(tasks.awaitAll().flatten())

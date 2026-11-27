@@ -120,7 +120,7 @@ fun QingYinApp(
     val qqPingStatus by discoverSearchViewModel.qqPingStatus.collectAsStateWithLifecycle()
     val kugouPingStatus by discoverSearchViewModel.kugouPingStatus.collectAsStateWithLifecycle()
     val proxyLoginState by discoverSearchViewModel.proxyLoginState.collectAsStateWithLifecycle()
-    val autoProbeState by discoverSearchViewModel.autoProbeState.collectAsStateWithLifecycle()
+    val sourceHealth by discoverSearchViewModel.sourceHealthState.collectAsStateWithLifecycle()
     val subsonicServers by discoverSearchViewModel.subsonicServers.collectAsStateWithLifecycle()
     val serverTestStatus by discoverSearchViewModel.serverTestStatus.collectAsStateWithLifecycle()
 
@@ -438,6 +438,7 @@ fun QingYinApp(
                             DiscoverScreen(
                                 state = discoverState,
                                 enabledSources = sourceConfig.enabledSources,
+                                sourceHealth = sourceHealth,
                                 currentTrackId = playerState.currentTrack?.id,
                                 isPlaying = playerState.isPlaying,
                                 cachedIds = cachedIds,
@@ -446,6 +447,13 @@ fun QingYinApp(
                                 onSelectSource = { discoverSearchViewModel.selectSource(it) },
                                 onSelectGenre = { discoverSearchViewModel.selectGenre(it) },
                                 onRefresh = { discoverSearchViewModel.refreshDiscover() },
+                                onRunHealthCheck = {
+                                    discoverSearchViewModel.runSourceHealthCheck(
+                                        forceReprobeProxies = false,
+                                        applyFastestAsDefault = true,
+                                        showToast = true
+                                    )
+                                },
                                 onOpenSourceSettings = { showSourceSettingsSheet = true },
                                 onOpenServerConfig = {
                                     discoverSearchViewModel.clearServerTestStatus()
@@ -617,7 +625,7 @@ fun QingYinApp(
     if (showSourceSettingsSheet) {
         SourceSettingsSheet(
             config = sourceConfig,
-            autoProbeState = autoProbeState,
+            sourceHealth = sourceHealth,
             neteasePingStatus = neteasePingStatus,
             qqPingStatus = qqPingStatus,
             kugouPingStatus = kugouPingStatus,
@@ -633,7 +641,13 @@ fun QingYinApp(
             onEnableChineseOnly = { discoverSearchViewModel.enableChineseSourcesOnly() },
             onEnableAllSources = { discoverSearchViewModel.enableAllSources() },
             onSelectBitrate = { discoverSearchViewModel.setPreferredBitrate(it) },
-            onRunAutoProbe = { forceAll -> discoverSearchViewModel.runProxyAutoProbe(forceAll = forceAll, showToast = true) },
+            onRunHealthCheck = { forceReprobe ->
+                discoverSearchViewModel.runSourceHealthCheck(
+                    forceReprobeProxies = forceReprobe,
+                    applyFastestAsDefault = true,
+                    showToast = true
+                )
+            },
             onSaveNeteaseProxy = { protocol, url ->
                 discoverSearchViewModel.updateNeteaseProxy(protocol, url)
             },

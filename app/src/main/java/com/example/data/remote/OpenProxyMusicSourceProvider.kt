@@ -36,15 +36,19 @@ class OpenProxyMusicSourceProvider(
         get() = when (sourceType) {
             MusicSourceType.QQ_PROXY -> ProxyPlatform.QQ
             MusicSourceType.KUGOU_PROXY -> ProxyPlatform.KUGOU
+            MusicSourceType.KUWO_PROXY -> ProxyPlatform.KUWO
+            MusicSourceType.MIGU_PROXY -> ProxyPlatform.MIGU
             else -> ProxyPlatform.NETEASE
         }
 
     private val platformKey: String
-        get() = platform.id // "netease", "tencent", "kugou"
+        get() = platform.id // "netease", "tencent", "kugou", "kuwo", "migu"
 
     override fun getGenres(): List<String> = when (sourceType) {
         MusicSourceType.NETEASE_PROXY -> listOf("热歌榜", "新歌榜", "华语精选", "粤语经典", "民谣独立", "国风古韵", "轻音乐")
         MusicSourceType.QQ_PROXY -> listOf("QQ热歌", "华语流行", "粤语经典", "说唱R&B", "国风古韵", "影视金曲", "轻音乐")
+        MusicSourceType.KUWO_PROXY -> listOf("酷我热歌", "华语流行", "粤语经典", "民谣独立", "国风古韵", "经典老歌", "轻音乐")
+        MusicSourceType.MIGU_PROXY -> listOf("咪咕热歌", "华语精选", "粤语金曲", "影视金曲", "国风古韵", "经典老歌")
         else -> listOf("酷狗热歌", "华语流行", "粤语金曲", "古风国潮", "经典老歌", "纯音乐")
     }
 

@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,8 +61,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.MusicSourceType
 import com.example.data.model.TrackEntity
+import com.example.data.remote.SourceHealthStatus
+import com.example.data.remote.SourceHealthSummary
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.TrackRowItem
+import com.example.ui.theme.OfflineEmerald
+import com.example.ui.theme.WarmAmber
 import com.example.viewmodel.DiscoverUiState
 import com.example.viewmodel.TrackFeedUiState
 
@@ -63,6 +74,7 @@ import com.example.viewmodel.TrackFeedUiState
 fun DiscoverScreen(
     state: DiscoverUiState,
     enabledSources: List<MusicSourceType>,
+    sourceHealth: SourceHealthSummary,
     currentTrackId: String?,
     isPlaying: Boolean,
     cachedIds: Set<String>,
@@ -71,6 +83,7 @@ fun DiscoverScreen(
     onSelectSource: (MusicSourceType) -> Unit,
     onSelectGenre: (String) -> Unit,
     onRefresh: () -> Unit,
+    onRunHealthCheck: () -> Unit,
     onOpenSourceSettings: () -> Unit,
     onOpenServerConfig: () -> Unit,
     onPlayTracks: (List<TrackEntity>, Int) -> Unit,
@@ -78,6 +91,14 @@ fun DiscoverScreen(
     onTrackCacheClick: (TrackEntity) -> Unit
 ) {
     val tracks = (state.feedState as? TrackFeedUiState.Success)?.tracks.orEmpty()
+    val orderedVisibleSources = if (sourceHealth.results.isNotEmpty()) {
+        val enabledSet = enabledSources.ifEmpty { MusicSourceType.onlineSources }.toSet()
+        val fromHealth = sourceHealth.sortedSources.filter { it in enabledSet }
+        val remainder = enabledSources.filter { it !in fromHealth }
+        (fromHealth + remainder).ifEmpty { MusicSourceType.onlineSources }
+    } else {
+        enabledSources.ifEmpty { MusicSourceType.onlineSources }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -100,56 +121,160 @@ fun DiscoverScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = onRunHealthCheck,
+                        enabled = !sourceHealth.isChecking,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("discover_health_check_button")
+                    ) {
+                        Box(
+                            modifier = Modifier.size(38.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (sourceHealth.isChecking) {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Speed,
+                                    contentDescription = "音源测速与健康检查",
+                                    tint = OfflineEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = onOpenSourceSettings,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("source_settings_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = stringResource(R.string.action_source_settings),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_source_settings),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Startup / Manual Health Check Progress Capsule
+        item {
+            AnimatedVisibility(
+                visible = sourceHealth.isChecking,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
                 Surface(
-                    onClick = onOpenSourceSettings,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.testTag("source_settings_button")
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 10.dp)
+                        .testTag("discover_health_progress_banner")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = stringResource(R.string.action_source_settings),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.primary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = stringResource(R.string.action_source_settings),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = sourceHealth.summaryText
+                                ?: "正在轮询检测音源延迟 (${sourceHealth.checkedCount}/${sourceHealth.totalCount})…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
         }
 
-        // Open-Source Multi-Source Switcher Strip
+        // Open-Source Multi-Source Switcher Strip (Automatically Sorted by Lowest Latency)
         item {
-            val visibleSources = enabledSources.ifEmpty { MusicSourceType.onlineSources }
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 14.dp)
             ) {
-                items(visibleSources, key = { it.id }) { source ->
+                items(orderedVisibleSources, key = { it.id }) { source ->
                     val selected = source == state.activeSource
+                    val health = sourceHealth.results[source]
+                    val dotColor = when (health?.status) {
+                        SourceHealthStatus.HEALTHY -> if (selected) Color.White else OfflineEmerald
+                        SourceHealthStatus.DEGRADED -> if (selected) Color.White.copy(alpha = 0.9f) else WarmAmber
+                        SourceHealthStatus.UNREACHABLE -> if (selected) Color.White.copy(alpha = 0.6f) else MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                        else -> null
+                    }
                     Surface(
                         onClick = { onSelectSource(source) },
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.testTag("source_pill_${source.id}")
                     ) {
-                        Text(
-                            text = source.shortName,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (dotColor != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = source.shortName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            val ms = health?.latencyMs
+                            if (ms != null) {
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "${ms}ms",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -157,6 +282,8 @@ fun DiscoverScreen(
 
         // Bespoke Frosted Acoustic Wave Editorial Hero Banner
         item {
+            val activeHealth = sourceHealth.results[state.activeSource]
+            val isFastestDefault = sourceHealth.fastestSource == state.activeSource && activeHealth?.isAvailable == true
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -192,16 +319,40 @@ fun DiscoverScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Surface(
-                        color = Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(999.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "当前音源 · ${state.activeSource.displayName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Surface(
+                            color = Color.White.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = "当前音源 · ${state.activeSource.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (activeHealth?.latencyMs != null) {
+                            val badgeColor = if (activeHealth.status == SourceHealthStatus.HEALTHY) {
+                                OfflineEmerald.copy(alpha = 0.28f)
+                            } else {
+                                WarmAmber.copy(alpha = 0.28f)
+                            }
+                            Surface(
+                                color = badgeColor,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = if (isFastestDefault) "最快默认 · ${activeHealth.latencyMs}ms" else "${activeHealth.latencyMs}ms",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
 
                     Row(
@@ -339,6 +490,8 @@ fun DiscoverScreen(
                                     }
                                     if (state.activeSource == MusicSourceType.NETEASE_PROXY ||
                                         state.activeSource == MusicSourceType.QQ_PROXY ||
+                                        state.activeSource == MusicSourceType.KUWO_PROXY ||
+                                        state.activeSource == MusicSourceType.MIGU_PROXY ||
                                         state.activeSource == MusicSourceType.KUGOU_PROXY
                                     ) {
                                         OutlinedButton(onClick = onOpenSourceSettings) {

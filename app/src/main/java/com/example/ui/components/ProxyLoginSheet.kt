@@ -163,7 +163,7 @@ fun ProxyLoginSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ProxyPlatform.entries.forEach { item ->
+                ProxyPlatform.loginSupported.forEach { item ->
                     val selected = item == platform
                     val itemLoggedIn = config.proxySettings.accountFor(item).isLoggedIn
                     Surface(
