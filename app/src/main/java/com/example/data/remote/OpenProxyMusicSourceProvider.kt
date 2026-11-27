@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.net.Uri
 import com.example.data.local.MusicSourceConfigManager
+import com.example.data.model.AudioQuality
 import com.example.data.model.MusicSourceType
 import com.example.data.model.OpenProxyProtocol
 import com.example.data.model.ParsedLyrics
@@ -18,18 +19,20 @@ import java.net.URLEncoder
 
 /**
  * Native Kotlin client for MIT-licensed open-source Chinese music reverse-proxy APIs:
- * - GDStudio Open Proxy (`types=search|url|pic|lyric`, supports netease / tencent / kugou)
+ * - GDStudio Open Proxy (`types=search|url|pic|lyric`, supports netease / tencent / kugou / kuwo / migu / joox)
  * - Meting API (`metowolf/Meting` / `injahow/meting-api` — MIT License)
  * - NeteaseCloudMusicApiEnhanced (`NeteaseCloudMusicApiEnhanced/api-enhanced` — MIT License)
  * - QQMusicApi (`jsososo/QQMusicApi` / `Rain120/qq-music-api` — MIT License)
  * - KuGouMusicApi (`MakcRe/KuGouMusicApi` — MIT License)
  *
- * Automatically injects persisted platform Cookies so logged-in accounts unlock full tracks.
+ * Includes multi-node automatic failover, HTTP Range reachability verification, and cross-source
+ * smart matching when a song is VIP-restricted or temporarily unavailable on its original platform.
  */
 class OpenProxyMusicSourceProvider(
     override val sourceType: MusicSourceType,
     private val okHttpClient: OkHttpClient,
-    private val configManager: MusicSourceConfigManager
+    private val configManager: MusicSourceConfigManager,
+    private val proxyAutoProber: ProxyAutoProber
 ) : MusicSourceProvider {
 
     private val platform: ProxyPlatform
@@ -65,20 +68,16 @@ class OpenProxyMusicSourceProvider(
             return@withContext primaryResult
         }
 
-        // Graceful fallback between open-source community proxies when using default public endpoints
-        if (protocol == OpenProxyProtocol.GDSTUDIO && baseUrl == OpenProxyProtocol.GDSTUDIO.defaultEndpoint) {
-            val metingFallback = runCatching {
-                fetchFeaturedByProtocol(OpenProxyProtocol.METING, OpenProxyProtocol.METING.defaultEndpoint, genre, cookie)
+        // Failover across remaining public community nodes for this platform
+        for (candidate in proxyAutoProber.candidatesFor(platform)) {
+            if (candidate.protocol == protocol && candidate.baseUrl.equals(baseUrl, ignoreCase = true)) {
+                continue
             }
-            if (metingFallback.isSuccess && metingFallback.getOrNull()?.isNotEmpty() == true) {
-                return@withContext metingFallback
+            val fallback = runCatching {
+                fetchFeaturedByProtocol(candidate.protocol, candidate.baseUrl, genre, cookie)
             }
-        } else if (protocol == OpenProxyProtocol.METING && baseUrl == OpenProxyProtocol.METING.defaultEndpoint) {
-            val gdFallback = runCatching {
-                fetchFeaturedByProtocol(OpenProxyProtocol.GDSTUDIO, OpenProxyProtocol.GDSTUDIO.defaultEndpoint, genre, cookie)
-            }
-            if (gdFallback.isSuccess && gdFallback.getOrNull()?.isNotEmpty() == true) {
-                return@withContext gdFallback
+            if (fallback.isSuccess && fallback.getOrNull()?.isNotEmpty() == true) {
+                return@withContext fallback
             }
         }
 
@@ -101,9 +100,13 @@ class OpenProxyMusicSourceProvider(
             return@withContext primaryResult
         }
 
-        if (protocol == OpenProxyProtocol.GDSTUDIO && baseUrl == OpenProxyProtocol.GDSTUDIO.defaultEndpoint) {
+        // Standard Meting nodes often omit type=search; automatically fall back to GDStudio & alternate nodes
+        for (candidate in proxyAutoProber.candidatesFor(platform)) {
+            if (candidate.protocol == protocol && candidate.baseUrl.equals(baseUrl, ignoreCase = true)) {
+                continue
+            }
             val fallback = runCatching {
-                searchByProtocol(OpenProxyProtocol.METING, OpenProxyProtocol.METING.defaultEndpoint, clean, cookie)
+                searchByProtocol(candidate.protocol, candidate.baseUrl, clean, cookie)
             }
             if (fallback.isSuccess && fallback.getOrNull()?.isNotEmpty() == true) {
                 return@withContext fallback
@@ -113,44 +116,159 @@ class OpenProxyMusicSourceProvider(
     }
 
     /**
-     * Resolves lazy `qingyin-proxy://` URIs into a fresh playable HTTP/HTTPS audio stream URL.
+     * Resolves lazy `qingyin-proxy://` URIs into a verified, reachable HTTP/HTTPS audio stream URL.
+     * Automatically falls back across bitrates, alternate Meting mirrors, and cross-platform GDStudio
+     * full-track matching if the primary track URL is empty, VIP-blocked, or returns 403/404.
      */
-    suspend fun resolvePlayableUrl(track: TrackEntity): String? = withContext(Dispatchers.IO) {
-        if (!track.streamUrl.startsWith(PROXY_SCHEME)) {
-            return@withContext track.streamUrl
-        }
-        val uri = Uri.parse(track.streamUrl)
-        val protoId = uri.host.orEmpty()
-        val uriPlatform = uri.pathSegments.getOrNull(0).orEmpty()
-        val songId = uri.pathSegments.getOrNull(1).orEmpty()
-        val explicitBase = uri.getQueryParameter("base")
+    suspend fun resolvePlayableUrl(
+        track: TrackEntity,
+        excludeUrl: String? = null
+    ): String? = withContext(Dispatchers.IO) {
         val cfg = configManager.currentConfig().proxySettings
-        val bitrate = cfg.preferredBitrate
+        val quality = cfg.audioQuality
+        val bitrate = quality.bitrateKbps
         val cookie = cfg.accountFor(platform).cookie
 
-        when (protoId) {
+        if (!track.streamUrl.startsWith(PROXY_SCHEME)) {
+            val direct = track.streamUrl
+            if (direct != excludeUrl && proxyAutoProber.verifyAudioStreamReachable(direct)) {
+                return@withContext direct
+            }
+            // Direct Meting or previously resolved URL failed — fall through to smart cross-node recovery
+            return@withContext resolveViaFallbackMirrorsAndCrossSource(
+                track = track,
+                failedPlatform = platformKey,
+                songId = extractSongIdHint(track),
+                quality = quality,
+                excludeUrl = excludeUrl ?: direct
+            )
+        }
+
+        val uri = Uri.parse(track.streamUrl)
+        val protoId = uri.host.orEmpty()
+        val uriPlatform = uri.pathSegments.getOrNull(0).orEmpty().ifBlank { platformKey }
+        val songId = uri.pathSegments.getOrNull(1).orEmpty()
+        val explicitBase = uri.getQueryParameter("base")
+
+        val primaryUrl = when (protoId) {
             OpenProxyProtocol.GDSTUDIO.id -> {
                 val base = explicitBase ?: cfg.baseUrlFor(platform)
-                resolveGdStudioUrl(base, uriPlatform, songId, bitrate)
+                resolveGdStudioUrlVerified(base, uriPlatform, songId, quality, excludeUrl)
             }
 
             OpenProxyProtocol.NETEASE_ENHANCED.id -> {
                 val base = explicitBase ?: cfg.neteaseBaseUrl
-                resolveNeteaseEnhancedUrl(base, songId, bitrate, cfg.neteaseAccount.cookie)
+                resolveNeteaseEnhancedUrlVerified(base, songId, quality, cfg.neteaseAccount.cookie, excludeUrl)
             }
 
             OpenProxyProtocol.QQ_MUSIC_API.id -> {
                 val base = explicitBase ?: cfg.qqBaseUrl
-                QqMusicApiAdapter.resolvePlayableUrl(base, songId, bitrate, cfg.qqAccount.cookie, ::executeGet)
+                val candidate = QqMusicApiAdapter.resolvePlayableUrl(base, songId, bitrate, cfg.qqAccount.cookie, ::executeGet)
+                candidate?.takeIf { it != excludeUrl && proxyAutoProber.verifyAudioStreamReachable(it) }
             }
 
             OpenProxyProtocol.KUGOU_API.id -> {
                 val base = explicitBase ?: cfg.kugouBaseUrl
-                resolveKugouApiUrl(base, songId, cfg.kugouAccount.cookie.ifBlank { cookie })
+                resolveKugouApiUrlVerified(base, songId, quality, cfg.kugouAccount.cookie.ifBlank { cookie }, excludeUrl)
             }
 
             else -> null
         }
+
+        if (!primaryUrl.isNullOrBlank()) {
+            return@withContext primaryUrl
+        }
+
+        // Primary resolution returned empty or an unplayable/403 link -> automatic multi-node + cross-platform fallback
+        resolveViaFallbackMirrorsAndCrossSource(
+            track = track,
+            failedPlatform = uriPlatform,
+            songId = songId,
+            quality = quality,
+            excludeUrl = excludeUrl
+        )
+    }
+
+    /**
+     * Explicit playback-error recovery entry point: bypasses the failed URL and searches
+     * alternate Meting mirrors and cross-platform GDStudio sources for a verified full-length stream.
+     */
+    suspend fun resolveFallbackPlayableUrl(
+        track: TrackEntity,
+        failedUrl: String?
+    ): String? = withContext(Dispatchers.IO) {
+        val quality = configManager.currentConfig().proxySettings.audioQuality
+        val songId = extractSongIdHint(track)
+        resolveViaFallbackMirrorsAndCrossSource(
+            track = track,
+            failedPlatform = platformKey,
+            songId = songId,
+            quality = quality,
+            excludeUrl = failedUrl
+        )
+    }
+
+    /**
+     * Multi-tier fallback:
+     * 1. Try verified Meting mirrors directly by songId (for NetEase/QQ tracks).
+     * 2. Search across GDStudio sources (prioritizing `kuwo`, `joox`, `netease`, `tencent`, `migu`, `kugou`)
+     *    matching title & artist, and return the first verified reachable audio stream URL.
+     */
+    private fun resolveViaFallbackMirrorsAndCrossSource(
+        track: TrackEntity,
+        failedPlatform: String,
+        songId: String?,
+        quality: AudioQuality,
+        excludeUrl: String?
+    ): String? {
+        // Tier A: If we have a numeric NetEase ID or QQ songmid, test Meting direct URL endpoints
+        if (!songId.isNullOrBlank() && (failedPlatform == "netease" || failedPlatform == "tencent")) {
+            val metingMirrors = listOf(
+                "https://api.qijieya.cn/meting/",
+                "https://musicapi.qijieya.cn/meting/",
+                "https://api.injahow.cn/meting/",
+                "https://meting.qjqq.cn/"
+            )
+            for (mirror in metingMirrors) {
+                val candidateUrl = mirror.toHttpUrlOrNull()?.newBuilder()
+                    ?.addQueryParameter("server", failedPlatform)
+                    ?.addQueryParameter("type", "url")
+                    ?.addQueryParameter("id", songId)
+                    ?.build()?.toString() ?: continue
+                if (candidateUrl == excludeUrl) continue
+                if (proxyAutoProber.verifyAudioStreamReachable(candidateUrl)) {
+                    return candidateUrl
+                }
+            }
+        }
+
+        // Tier B: Cross-platform GDStudio full-track smart match (kuwo & joox have the highest non-VIP success rate)
+        val cleanTitle = cleanQueryToken(track.title)
+        val primaryArtist = cleanQueryToken(track.artist.split("/", "、", ",", "&", "·").firstOrNull().orEmpty())
+        val searchQuery = listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" ")
+        if (searchQuery.isBlank()) return null
+
+        val gdBase = OpenProxyProtocol.GDSTUDIO.defaultEndpoint
+        val crossOrder = listOf("kuwo", "joox", "netease", "tencent", "migu", "kugou")
+            .filter { it != failedPlatform } + failedPlatform
+
+        for (candidateSource in crossOrder) {
+            val matches = runCatching {
+                searchGdStudioRaw(gdBase, candidateSource, searchQuery, count = 5)
+            }.getOrDefault(emptyList())
+            val bestMatches = matches
+                .sortedByDescending { scoreTrackMatch(it.title, it.artist, cleanTitle, primaryArtist) }
+                .take(2)
+
+            for (match in bestMatches) {
+                if (scoreTrackMatch(match.title, match.artist, cleanTitle, primaryArtist) < 2) continue
+                val resolved = resolveGdStudioUrlVerified(gdBase, candidateSource, match.id, quality, excludeUrl)
+                if (!resolved.isNullOrBlank()) {
+                    return resolved
+                }
+            }
+        }
+        return null
     }
 
     /**
@@ -179,8 +297,9 @@ class OpenProxyMusicSourceProvider(
                     val obj = JSONObject(executeGet(url.toString()))
                     val rawLrc = obj.optString("lyric").takeIf { it.isNotBlank() && it != "null" }
                     val tLrc = obj.optString("tlyric").takeIf { it.isNotBlank() && it != "null" }
-                    val mergedRaw = mergeOriginalAndTranslation(rawLrc, tLrc) ?: return@runCatching null
-                    LrcParser.parse(mergedRaw, sourceLabel = "${sourceType.shortName}开源同步歌词") to mergedRaw
+                    val encoded = LrcParser.encodeBilingualRaw(rawLrc, tLrc) ?: return@runCatching null
+                    val label = if (!tLrc.isNullOrBlank()) "${sourceType.shortName}双语同步歌词" else "${sourceType.shortName}开源同步歌词"
+                    LrcParser.parseBilingualParallel(rawLrc, tLrc, sourceLabel = label) to encoded
                 }
 
                 OpenProxyProtocol.NETEASE_ENHANCED.id -> {
@@ -190,8 +309,9 @@ class OpenProxyMusicSourceProvider(
                         ?.takeIf { it.isNotBlank() && it != "null" }
                     val tLrc = obj.optJSONObject("tlyric")?.optString("lyric")
                         ?.takeIf { it.isNotBlank() && it != "null" }
-                    val mergedRaw = mergeOriginalAndTranslation(rawLrc, tLrc) ?: return@runCatching null
-                    LrcParser.parse(mergedRaw, sourceLabel = "网易云开源代理歌词") to mergedRaw
+                    val encoded = LrcParser.encodeBilingualRaw(rawLrc, tLrc) ?: return@runCatching null
+                    val label = if (!tLrc.isNullOrBlank()) "网易云双语同步歌词" else "网易云开源代理歌词"
+                    LrcParser.parseBilingualParallel(rawLrc, tLrc, sourceLabel = label) to encoded
                 }
 
                 OpenProxyProtocol.QQ_MUSIC_API.id -> {
@@ -228,31 +348,17 @@ class OpenProxyMusicSourceProvider(
     ): Result<Pair<Long, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanBase = normalizeBaseUrl(baseUrl)
-            val start = System.currentTimeMillis()
-            val probeUrl = when (protocol) {
-                OpenProxyProtocol.GDSTUDIO -> cleanBase.toHttpUrlOrNull()?.newBuilder()
-                    ?.addQueryParameter("types", "search")
-                    ?.addQueryParameter("source", platformKey)
-                    ?.addQueryParameter("name", "周杰伦")
-                    ?.addQueryParameter("count", "2")
-                    ?.addQueryParameter("pages", "1")
-                    ?.build()?.toString()
-
-                OpenProxyProtocol.METING -> cleanBase.toHttpUrlOrNull()?.newBuilder()
-                    ?.addQueryParameter("server", platformKey)
-                    ?.addQueryParameter("type", "search")
-                    ?.addQueryParameter("id", "周杰伦")
-                    ?.build()?.toString()
-
-                OpenProxyProtocol.NETEASE_ENHANCED -> "${cleanBase.trimEnd('/')}/search/hot"
-                OpenProxyProtocol.QQ_MUSIC_API -> "${cleanBase.trimEnd('/')}/search?key=${URLEncoder.encode("周杰伦", "UTF-8")}&t=0&pageSize=1"
-                OpenProxyProtocol.KUGOU_API -> "${cleanBase.trimEnd('/')}/top/song"
-            } ?: throw IllegalArgumentException("代理地址格式不正确，请以 https:// 或 http:// 开头")
-
-            val body = executeGet(probeUrl)
-            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            if (body.isBlank()) throw IllegalStateException("返回内容为空")
-            elapsed to "连接正常 (${elapsed}ms · ${protocol.displayName})"
+            val probe = proxyAutoProber.probeConfiguredEndpoint(
+                platform = platform,
+                protocol = protocol,
+                baseUrl = cleanBase,
+                label = protocol.displayName
+            )
+            if (probe != null) {
+                probe.latencyMs to "可正常解析与播放 (${probe.latencyMs}ms · ${protocol.displayName})"
+            } else {
+                throw IllegalStateException("节点无法返回有效可播音频流，请尝试更换反代地址或协议")
+            }
         }
     }
 
@@ -267,10 +373,10 @@ class OpenProxyMusicSourceProvider(
         return when (protocol) {
             OpenProxyProtocol.GDSTUDIO -> searchGdStudio(cleanBase, platformKey, genreToChineseQuery(genre))
             OpenProxyProtocol.METING -> {
-                if (platform == ProxyPlatform.NETEASE) {
-                    fetchMetingPlaylist(cleanBase, "netease", genreToNeteasePlaylistId(genre))
-                } else {
-                    searchMeting(cleanBase, platformKey, genreToChineseQuery(genre))
+                when (platform) {
+                    ProxyPlatform.NETEASE -> fetchMetingPlaylist(cleanBase, "netease", genreToNeteasePlaylistId(genre))
+                    ProxyPlatform.QQ -> fetchMetingPlaylist(cleanBase, "tencent", genreToQqPlaylistId(genre))
+                    else -> searchGdStudio(OpenProxyProtocol.GDSTUDIO.defaultEndpoint, platformKey, genreToChineseQuery(genre))
                 }
             }
             OpenProxyProtocol.NETEASE_ENHANCED -> fetchNeteaseEnhancedPlaylist(cleanBase, genreToNeteasePlaylistId(genre), cookie)
@@ -294,7 +400,15 @@ class OpenProxyMusicSourceProvider(
         val cleanBase = normalizeBaseUrl(baseUrl)
         return when (protocol) {
             OpenProxyProtocol.GDSTUDIO -> searchGdStudio(cleanBase, platformKey, query)
-            OpenProxyProtocol.METING -> searchMeting(cleanBase, platformKey, query)
+            OpenProxyProtocol.METING -> {
+                // Many Meting instances do not expose type=search; try Meting search first, then GDStudio for this platform
+                val metingResults = runCatching { searchMeting(cleanBase, platformKey, query) }.getOrNull()
+                if (!metingResults.isNullOrEmpty()) {
+                    metingResults
+                } else {
+                    searchGdStudio(OpenProxyProtocol.GDSTUDIO.defaultEndpoint, platformKey, query)
+                }
+            }
             OpenProxyProtocol.NETEASE_ENHANCED -> searchNeteaseEnhanced(cleanBase, query, cookie)
             OpenProxyProtocol.QQ_MUSIC_API -> QqMusicApiAdapter.search(cleanBase, query, cookie, ::executeGet)
             OpenProxyProtocol.KUGOU_API -> searchKugouApi(cleanBase, query, cookie)
@@ -302,6 +416,30 @@ class OpenProxyMusicSourceProvider(
     }
 
     // --- 1. GDStudio Protocol ---
+    private data class GdRawMatch(val id: String, val title: String, val artist: String)
+
+    private fun searchGdStudioRaw(baseUrl: String, source: String, query: String, count: Int): List<GdRawMatch> {
+        val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("types", "search")
+            ?.addQueryParameter("source", source)
+            ?.addQueryParameter("name", query)
+            ?.addQueryParameter("count", count.toString())
+            ?.addQueryParameter("pages", "1")
+            ?.build() ?: return emptyList()
+        val body = executeGet(url.toString()).trim()
+        if (!body.startsWith("[")) return emptyList()
+        val array = JSONArray(body)
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                val title = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
+                val artist = parseArtistsField(obj.opt("artist"))
+                add(GdRawMatch(id = id, title = title, artist = artist))
+            }
+        }
+    }
+
     private fun searchGdStudio(baseUrl: String, source: String, query: String): List<TrackEntity> {
         val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
             ?.addQueryParameter("types", "search")
@@ -311,7 +449,9 @@ class OpenProxyMusicSourceProvider(
             ?.addQueryParameter("pages", "1")
             ?.build() ?: throw IllegalArgumentException("无效的代理地址：$baseUrl")
 
-        val array = JSONArray(executeGet(url.toString()))
+        val body = executeGet(url.toString()).trim()
+        if (!body.startsWith("[")) throw IllegalStateException("GD 聚合代理未返回有效曲目列表")
+        val array = JSONArray(body)
         val encodedBase = URLEncoder.encode(baseUrl, "UTF-8")
         val results = mutableListOf<TrackEntity>()
         for (i in 0 until array.length()) {
@@ -342,15 +482,39 @@ class OpenProxyMusicSourceProvider(
         return results
     }
 
-    private fun resolveGdStudioUrl(baseUrl: String, source: String, id: String, bitrate: Int): String? {
-        val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
-            ?.addQueryParameter("types", "url")
-            ?.addQueryParameter("source", source)
-            ?.addQueryParameter("id", id)
-            ?.addQueryParameter("br", bitrate.toString())
-            ?.build() ?: return null
-        val obj = JSONObject(executeGet(url.toString()))
-        return obj.optString("url").takeIf { it.startsWith("http") }
+    private fun resolveGdStudioUrlVerified(
+        baseUrl: String,
+        source: String,
+        id: String,
+        quality: AudioQuality,
+        excludeUrl: String?
+    ): String? {
+        val candidateBitrates = when (quality) {
+            AudioQuality.LOSSLESS -> listOf(999, 740, 320, 192, 128)
+            AudioQuality.HIGH -> listOf(320, 192, 128)
+            AudioQuality.STANDARD -> listOf(128, 192, 320)
+        }
+        val triedUrls = HashSet<String>()
+        if (!excludeUrl.isNullOrBlank()) triedUrls.add(excludeUrl)
+
+        for (br in candidateBitrates) {
+            val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
+                ?.addQueryParameter("types", "url")
+                ?.addQueryParameter("source", source)
+                ?.addQueryParameter("id", id)
+                ?.addQueryParameter("br", br.toString())
+                ?.build() ?: continue
+            val resolved = runCatching {
+                val obj = JSONObject(executeGet(url.toString()))
+                obj.optString("url").takeIf { it.startsWith("http") }
+            }.getOrNull() ?: continue
+
+            if (!triedUrls.add(resolved)) continue
+            if (proxyAutoProber.verifyAudioStreamReachable(resolved)) {
+                return resolved
+            }
+        }
+        return null
     }
 
     // --- 2. Meting API (MIT License) ---
@@ -383,11 +547,12 @@ class OpenProxyMusicSourceProvider(
             val artist = obj.optString("artist").ifBlank { obj.optString("author") }.ifBlank { "华语音乐人" }
             val streamUrl = obj.optString("url").takeIf { it.startsWith("http") } ?: continue
             val picUrl = obj.optString("pic").takeIf { it.startsWith("http") }
-            val stableHash = "${server}_${title}_${artist}".hashCode()
+            val idFromUrl = runCatching { Uri.parse(streamUrl).getQueryParameter("id") }.getOrNull()
+            val stableKey = idFromUrl?.takeIf { it.isNotBlank() } ?: "${server}_${title}_${artist}".hashCode().toString()
 
             results.add(
                 TrackEntity(
-                    id = "${sourceType.id}_mt_$stableHash",
+                    id = "${sourceType.id}_mt_$stableKey",
                     title = title,
                     artist = artist,
                     album = sourceType.displayName,
@@ -460,26 +625,48 @@ class OpenProxyMusicSourceProvider(
         return results
     }
 
-    private fun resolveNeteaseEnhancedUrl(baseUrl: String, songId: String, bitrate: Int, cookie: String): String? {
+    private fun resolveNeteaseEnhancedUrlVerified(
+        baseUrl: String,
+        songId: String,
+        quality: AudioQuality,
+        cookie: String,
+        excludeUrl: String?
+    ): String? {
         val cleanBase = baseUrl.trimEnd('/')
-        val level = when {
-            bitrate >= 999 -> "hires"
-            bitrate >= 740 -> "lossless"
-            bitrate >= 320 -> "exhigh"
-            else -> "standard"
+        val candidateLevels = when (quality) {
+            AudioQuality.LOSSLESS -> listOf("lossless", "exhigh", "higher", "standard")
+            AudioQuality.HIGH -> listOf("exhigh", "higher", "standard")
+            AudioQuality.STANDARD -> listOf("standard")
         }
         val cookieQuery = if (cookie.isNotBlank()) "&cookie=${URLEncoder.encode(cookie, "UTF-8")}" else ""
-        runCatching {
-            val obj = JSONObject(executeGet("$cleanBase/song/url/v1?id=$songId&level=$level$cookieQuery", cookie))
-            val url = obj.optJSONArray("data")?.optJSONObject(0)?.optString("url")
-            if (!url.isNullOrBlank() && url.startsWith("http")) return url.replace("http://", "https://")
+        val tried = HashSet<String>()
+        if (!excludeUrl.isNullOrBlank()) tried.add(excludeUrl)
+
+        for (level in candidateLevels) {
+            val resolved = runCatching {
+                val obj = JSONObject(executeGet("$cleanBase/song/url/v1?id=$songId&level=$level$cookieQuery", cookie))
+                // Preserve original CDN scheme (do not force http->https as some NetEase CDNs fail TLS)
+                obj.optJSONArray("data")?.optJSONObject(0)?.optString("url")
+                    ?.takeIf { it.startsWith("http") }
+            }.getOrNull() ?: continue
+            if (!tried.add(resolved)) continue
+            if (proxyAutoProber.verifyAudioStreamReachable(resolved)) return resolved
         }
-        return runCatching {
-            val obj = JSONObject(executeGet("$cleanBase/song/url?id=$songId&br=${bitrate * 1000}$cookieQuery", cookie))
+
+        val fallbackBr = when (quality) {
+            AudioQuality.LOSSLESS -> 999000
+            AudioQuality.HIGH -> 320000
+            AudioQuality.STANDARD -> 128000
+        }
+        val fallbackUrl = runCatching {
+            val obj = JSONObject(executeGet("$cleanBase/song/url?id=$songId&br=$fallbackBr$cookieQuery", cookie))
             obj.optJSONArray("data")?.optJSONObject(0)?.optString("url")
                 ?.takeIf { it.startsWith("http") }
-                ?.replace("http://", "https://")
         }.getOrNull()
+        if (!fallbackUrl.isNullOrBlank() && tried.add(fallbackUrl) && proxyAutoProber.verifyAudioStreamReachable(fallbackUrl)) {
+            return fallbackUrl
+        }
+        return null
     }
 
     // --- 4. KuGouMusicApi (MIT License) ---
@@ -535,20 +722,43 @@ class OpenProxyMusicSourceProvider(
         return results
     }
 
-    private fun resolveKugouApiUrl(baseUrl: String, hash: String, cookie: String): String? {
+    private fun resolveKugouApiUrlVerified(
+        baseUrl: String,
+        hash: String,
+        quality: AudioQuality,
+        cookie: String,
+        excludeUrl: String?
+    ): String? {
+        val cleanBase = baseUrl.trimEnd('/')
         val cookieSuffix = if (cookie.isNotBlank()) "&cookie=${URLEncoder.encode(cookie, "UTF-8")}" else ""
-        val root = JSONObject(executeGet("${baseUrl.trimEnd('/')}/song/url?hash=$hash$cookieSuffix", cookie))
-        val directUrl = root.optJSONArray("url")?.optString(0)
-            ?: root.optJSONObject("data")?.optString("play_url")
-            ?: root.optString("url")
-        return directUrl?.takeIf { it.startsWith("http") }
+        val qualityCandidates = when (quality) {
+            AudioQuality.LOSSLESS -> listOf("flac", "320", "")
+            AudioQuality.HIGH -> listOf("320", "")
+            AudioQuality.STANDARD -> listOf("128", "")
+        }
+        val tried = HashSet<String>()
+        if (!excludeUrl.isNullOrBlank()) tried.add(excludeUrl)
+
+        for (q in qualityCandidates) {
+            val qSuffix = if (q.isNotBlank()) "&quality=$q" else ""
+            val resolved = runCatching {
+                val root = JSONObject(executeGet("$cleanBase/song/url?hash=$hash$qSuffix$cookieSuffix", cookie))
+                val directUrl = root.optJSONArray("url")?.optString(0)
+                    ?: root.optJSONObject("data")?.optString("play_url")
+                    ?: root.optString("url")
+                directUrl?.takeIf { it.startsWith("http") }
+            }.getOrNull() ?: continue
+            if (!tried.add(resolved)) continue
+            if (proxyAutoProber.verifyAudioStreamReachable(resolved)) return resolved
+        }
+        return null
     }
 
     // --- Helpers ---
     private fun executeGet(url: String, cookie: String? = null): String {
         val builder = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) QingYinPlayer/1.0")
+            .header("User-Agent", ProxyAutoProber.BROWSER_USER_AGENT)
             .header("Accept", "application/json, text/plain, */*")
         if (!cookie.isNullOrBlank()) {
             builder.header("Cookie", cookie)
@@ -559,6 +769,44 @@ class OpenProxyMusicSourceProvider(
             }
             return resp.body?.string().orEmpty()
         }
+    }
+
+    private fun extractSongIdHint(track: TrackEntity): String? {
+        if (track.streamUrl.startsWith(PROXY_SCHEME)) {
+            return runCatching { Uri.parse(track.streamUrl).pathSegments.getOrNull(1) }.getOrNull()
+        }
+        runCatching { Uri.parse(track.streamUrl).getQueryParameter("id") }.getOrNull()
+            ?.takeIf { it.isNotBlank() }?.let { return it }
+        val suffix = track.id.substringAfterLast('_')
+        return suffix.takeIf { it.isNotBlank() && !it.startsWith("-") }
+    }
+
+    private fun cleanQueryToken(raw: String): String = raw
+        .replace(Regex("\\([^)]*\\)|（[^）]*）|\\[[^]]*]|【[^】]*】"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    private fun scoreTrackMatch(
+        candTitle: String,
+        candArtist: String,
+        targetTitle: String,
+        targetArtist: String
+    ): Int {
+        val ct = cleanQueryToken(candTitle).lowercase()
+        val ca = cleanQueryToken(candArtist).lowercase()
+        val tt = targetTitle.lowercase()
+        val ta = targetArtist.lowercase()
+        var score = 0
+        if (ct == tt) score += 5
+        else if (ct.contains(tt) || tt.contains(ct)) score += 3
+        if (ta.isNotBlank() && (ca.contains(ta) || ta.contains(ca))) score += 3
+        // Penalize karaoke / instrumental / DJ remix mismatches unless requested
+        if ((ct.contains("伴奏") || ct.contains("dj") || ct.contains("live")) &&
+            !tt.contains("伴奏") && !tt.contains("dj") && !tt.contains("live")
+        ) {
+            score -= 2
+        }
+        return score
     }
 
     private fun parseArtistsField(raw: Any?): String = when (raw) {
@@ -595,10 +843,9 @@ class OpenProxyMusicSourceProvider(
         else -> "3778678"
     }
 
-    private fun mergeOriginalAndTranslation(original: String?, translation: String?): String? {
-        if (original.isNullOrBlank()) return translation
-        if (translation.isNullOrBlank()) return original
-        return "$original\n$translation"
+    private fun genreToQqPlaylistId(genre: String?): String = when (genre) {
+        "粤语经典" -> "71385702"
+        else -> "71385702"
     }
 
     companion object {

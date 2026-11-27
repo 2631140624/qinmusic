@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.SourceManagerConfig
+import com.example.data.model.AudioQuality
 import com.example.data.model.MusicSourceType
 import com.example.data.model.OpenProxyProtocol
 import com.example.data.model.ProxyPlatform
@@ -363,16 +364,24 @@ class DiscoverSearchViewModel(
         }
     }
 
-    fun setPreferredBitrate(bitrate: Int) {
+    fun setAudioQuality(quality: AudioQuality) {
         viewModelScope.launch {
-            repository.sourceConfigManager.setPreferredBitrate(bitrate)
-            val label = when {
-                bitrate >= 999 -> "Hi-Res"
-                bitrate >= 740 -> "无损 FLAC"
-                bitrate >= 320 -> "极高 320k"
-                else -> "标准 128k"
+            repository.sourceConfigManager.setAudioQuality(quality)
+            val active = _discoverState.value.activeSource
+            val note = if (active.supportsQualitySwitching) {
+                "流媒体音质已切换为「${quality.displayName}」（${quality.specSummary}）"
+            } else {
+                "已设为「${quality.displayName}」，将在支持音质切换的音源中自动生效"
             }
-            _message.tryEmit("优先音质已切换为 $label")
+            _message.tryEmit(note)
+
+            // Archive and OpenSubsonic sources bake quality/format into track URLs during fetch
+            if (active == MusicSourceType.OPENSUBSONIC ||
+                active == MusicSourceType.INTERNET_ARCHIVE ||
+                active == MusicSourceType.CHINESE_ARCHIVE
+            ) {
+                refreshDiscover()
+            }
         }
     }
 

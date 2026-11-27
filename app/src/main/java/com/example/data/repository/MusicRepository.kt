@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import android.net.Uri
+import com.example.data.local.CacheClearResult
+import com.example.data.local.CacheStorageStats
 import com.example.data.local.LocalAudioImporter
 import com.example.data.local.MusicDao
 import com.example.data.local.MusicSourceConfigManager
@@ -91,6 +93,7 @@ class MusicRepository(
     val cachedTrackIds: Flow<Set<String>> = musicDao.observeCachedIds().map { it.toSet() }
     val subsonicServers: Flow<List<SubsonicServerEntity>> = musicDao.observeSubsonicServers()
     val downloadProgress: StateFlow<Map<String, Float>> = offlineCacheManager.downloadProgress
+    val cacheStorageStats: StateFlow<CacheStorageStats> = offlineCacheManager.storageStats
 
     fun observePlaylist(playlistId: Long): Flow<PlaylistEntity?> = musicDao.observePlaylist(playlistId)
     fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>> = musicDao.observeTracksForPlaylist(playlistId)
@@ -226,6 +229,40 @@ class MusicRepository(
         return proxyProviderFor(track.source).resolvePlayableUrl(track)
     }
 
+    /**
+     * Playback-error recovery: attempts to obtain a verified working alternate stream URL
+     * when ExoPlayer encounters a 403/404/timeout/dead-node error on an online track.
+     */
+    suspend fun resolveFallbackPlayableUrl(track: TrackEntity, failedUrl: String?): String? {
+        if (track.isLocalFile || track.isCachedOffline) return null
+        return when (track.source) {
+            MusicSourceType.NETEASE_PROXY,
+            MusicSourceType.QQ_PROXY,
+            MusicSourceType.KUWO_PROXY,
+            MusicSourceType.MIGU_PROXY,
+            MusicSourceType.KUGOU_PROXY -> {
+                proxyProviderFor(track.source).resolveFallbackPlayableUrl(track, failedUrl)
+            }
+
+            MusicSourceType.AUDIUS -> {
+                audiusProvider.resolveAlternateStreamUrl(track, failedUrl)
+            }
+
+            MusicSourceType.CHINESE_RADIO,
+            MusicSourceType.RADIO_BROWSER -> {
+                val target = failedUrl ?: track.streamUrl
+                radioProvider.resolveDirectRadioStreamIfPlaylist(target)
+            }
+
+            MusicSourceType.CHINESE_CATALOG -> {
+                // If an iTunes preview URL fails, try cross-matching full track on open proxy
+                kuwoProxyProvider.resolveFallbackPlayableUrl(track, failedUrl)
+            }
+
+            else -> null
+        }
+    }
+
     private suspend fun enrichWithLocalFlags(tracks: List<TrackEntity>): List<TrackEntity> {
         return tracks.map { track ->
             val stored = musicDao.getTrackById(track.id)
@@ -270,7 +307,20 @@ class MusicRepository(
         return offlineCacheManager.cacheTrackOffline(track, resolvedStreamUrl = resolvedUrl)
     }
 
-    suspend fun removeOfflineCache(trackId: String) = offlineCacheManager.removeOfflineCache(trackId)
+    suspend fun removeOfflineCache(trackId: String): CacheClearResult =
+        offlineCacheManager.removeOfflineCache(trackId)
+
+    suspend fun removeOfflineCaches(trackIds: Collection<String>): CacheClearResult =
+        offlineCacheManager.removeOfflineCaches(trackIds)
+
+    suspend fun clearAllOfflineCaches(): CacheClearResult =
+        offlineCacheManager.clearAllOfflineCaches()
+
+    suspend fun cleanOrphanCacheFiles(): CacheClearResult =
+        offlineCacheManager.cleanOrphanCacheFiles()
+
+    suspend fun refreshCacheStorageStats(): CacheStorageStats =
+        offlineCacheManager.refreshStorageStats()
 
     fun getTotalOfflineCacheBytes(): Long = offlineCacheManager.getTotalCacheSizeBytes()
 
@@ -351,13 +401,19 @@ class MusicRepository(
         musicDao.reorderPlaylistTracks(playlistId, orderedTrackIds)
     }
 
-    // --- Lyrics (Local Cache -> Open Proxy Native Bilingual Lyrics -> LRCLIB Fallback) ---
+    // --- Lyrics (Local Cache -> Open Proxy Native Bilingual Lyrics -> LRCLIB Parallel Bilingual Fallback) ---
     suspend fun loadLyricsForTrack(track: TrackEntity, forceRefresh: Boolean = false): ParsedLyrics {
         if (!forceRefresh) {
             val stored = musicDao.getTrackById(track.id)?.lyricsText ?: track.lyricsText
             if (!stored.isNullOrBlank()) {
                 val parsed = LrcParser.parse(stored, sourceLabel = "本地已缓存歌词")
-                if (parsed.lines.isNotEmpty()) return parsed
+                if (parsed.lines.isNotEmpty()) {
+                    return if (parsed.hasTranslation) {
+                        parsed.copy(sourceLabel = "本地已缓存双语歌词")
+                    } else {
+                        parsed
+                    }
+                }
             }
         }
 
@@ -370,7 +426,7 @@ class MusicRepository(
             }
         }
 
-        // Fallback to LRCLIB open-source synced lyrics
+        // Fallback to LRCLIB parallel bilingual synced lyrics
         val (parsed, raw) = lrcLibClient.fetchLyrics(track)
         if (!raw.isNullOrBlank()) {
             persistLyrics(track, raw)
@@ -391,7 +447,8 @@ class MusicRepository(
     suspend fun importLocalLrcForTrack(track: TrackEntity, lrcUri: Uri): ParsedLyrics {
         val raw = localAudioImporter.readLyricsFile(lrcUri) ?: return ParsedLyrics()
         persistLyrics(track, raw)
-        return LrcParser.parse(raw, sourceLabel = "手动导入 LRC")
+        val parsed = LrcParser.parse(raw, sourceLabel = "手动导入 LRC")
+        return if (parsed.hasTranslation) parsed.copy(sourceLabel = "手动导入双语 LRC") else parsed
     }
 
     // --- OpenSubsonic / Navidrome Servers ---
@@ -415,4 +472,6 @@ class MusicRepository(
     suspend fun saveRepeatMode(mode: Int) = preferencesRepository.setRepeatMode(mode)
 
     suspend fun saveShuffleEnabled(enabled: Boolean) = preferencesRepository.setShuffleEnabled(enabled)
+
+    suspend fun saveShowLyricsTranslation(show: Boolean) = preferencesRepository.setShowLyricsTranslation(show)
 }

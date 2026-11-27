@@ -12,6 +12,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.model.TrackEntity
 import com.example.data.repository.MusicRepository
+import com.example.widget.MusicWidgetUpdater
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +50,9 @@ data class PlayerState(
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+    val bufferedFraction: Float = 0f,
+    val bufferedSegments: List<Pair<Float, Float>> = emptyList(),
     val repeatMode: RepeatModeOption = RepeatModeOption.OFF,
     val shuffleEnabled: Boolean = false,
     val sleepTimerRemainingSec: Int? = null,
@@ -75,24 +79,40 @@ class PlaybackManager(
     private var pendingPlayAction: (() -> Unit)? = null
     private var positionTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var lastSeekAnchorFraction: Float = 0f
+    private val recoveryAttemptedTrackIds = HashSet<String>()
+    private var activeRecoveryJob: Job? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _playerState.update { it.copy(isPlaying = isPlaying, playbackError = null) }
-            if (isPlaying) startPositionTicker() else stopPositionTicker()
+            if (isPlaying || mediaController?.isLoading == true) {
+                startPositionTicker()
+            } else {
+                stopPositionTicker()
+            }
+        }
+
+        override fun onIsLoadingChanged(isLoading: Boolean) {
+            mediaController?.let { syncBufferAndPosition(it) }
+            if (isLoading || mediaController?.isPlaying == true) {
+                startPositionTicker()
+            } else {
+                stopPositionTicker()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val controller = mediaController
             val buffering = playbackState == Player.STATE_BUFFERING
-            val duration = controller?.duration?.takeIf { it > 0L }
-                ?: _playerState.value.currentTrack?.durationMs ?: 0L
-            _playerState.update {
-                it.copy(
-                    isBuffering = buffering,
-                    durationMs = duration,
-                    positionMs = controller?.currentPosition?.coerceAtLeast(0L) ?: it.positionMs
-                )
+            _playerState.update { it.copy(isBuffering = buffering) }
+            if (controller != null) {
+                syncBufferAndPosition(controller)
+                if (buffering || controller.isPlaying || controller.isLoading) {
+                    startPositionTicker()
+                } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    stopPositionTicker()
+                }
             }
         }
 
@@ -114,12 +134,19 @@ class PlaybackManager(
                 return
             }
 
+            activeRecoveryJob?.cancel()
+            lastSeekAnchorFraction = 0f
             _playerState.update { state ->
                 val track = state.queue.getOrNull(newIndex)
+                val dur = controller.duration.takeIf { it > 0L } ?: track?.durationMs ?: 0L
+                val offlineReady = track != null && (track.isLocalFile || track.isCachedOffline)
                 state.copy(
                     currentIndex = newIndex,
                     positionMs = 0L,
-                    durationMs = controller.duration.takeIf { it > 0L } ?: track?.durationMs ?: 0L,
+                    durationMs = dur,
+                    bufferedPositionMs = if (offlineReady) dur else 0L,
+                    bufferedFraction = if (offlineReady) 1f else 0f,
+                    bufferedSegments = if (offlineReady) listOf(0f to 1f) else emptyList(),
                     playbackError = null
                 )
             }
@@ -136,15 +163,73 @@ class PlaybackManager(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val trackTitle = _playerState.value.currentTrack?.title ?: "当前曲目"
+            val state = _playerState.value
+            val failedIndex = state.currentIndex
+            val failedTrack = state.currentTrack
+            val controller = mediaController
+
+            // Attempt one automatic failover (cross-node / cross-source / alternate mirror)
+            // for online tracks before surfacing an error to the user.
+            if (controller != null &&
+                failedTrack != null &&
+                !failedTrack.isLocalFile &&
+                !failedTrack.isCachedOffline &&
+                failedIndex in state.queue.indices &&
+                recoveryAttemptedTrackIds.add(failedTrack.id)
+            ) {
+                activeRecoveryJob?.cancel()
+                _playerState.update { it.copy(isBuffering = true, playbackError = null) }
+                activeRecoveryJob = scope.launch {
+                    val fallbackUrl = repository.resolveFallbackPlayableUrl(
+                        track = failedTrack,
+                        failedUrl = failedTrack.streamUrl
+                    )
+                    val latestState = _playerState.value
+                    val stillCurrent = latestState.currentIndex == failedIndex &&
+                        latestState.queue.getOrNull(failedIndex)?.id == failedTrack.id
+                    if (!fallbackUrl.isNullOrBlank() && stillCurrent) {
+                        val recovered = failedTrack.copy(streamUrl = fallbackUrl)
+                        val updatedQueue = latestState.queue.toMutableList()
+                        updatedQueue[failedIndex] = recovered
+                        _playerState.update { it.copy(queue = updatedQueue, isBuffering = true, playbackError = null) }
+                        controller.replaceMediaItem(failedIndex, recovered.toMediaItem())
+                        controller.seekTo(failedIndex, 0L)
+                        controller.prepare()
+                        controller.play()
+                    } else if (stillCurrent) {
+                        _playerState.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = false,
+                                playbackError = formatPlaybackError(failedTrack.title, error)
+                            )
+                        }
+                    }
+                }
+                return
+            }
+
+            val trackTitle = failedTrack?.title ?: "当前曲目"
             _playerState.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    playbackError = "无法播放「$trackTitle」：${error.localizedMessage ?: "音源暂不可用"}"
+                    playbackError = formatPlaybackError(trackTitle, error)
                 )
             }
         }
+    }
+
+    private fun formatPlaybackError(trackTitle: String, error: PlaybackException): String {
+        val reason = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接超时，请检查网络或切换音源"
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "音源链接已失效或受版权/防盗链限制"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "当前音频流格式不受支持"
+            else -> error.localizedMessage ?: "当前音源节点暂不可用"
+        }
+        return "无法播放「$trackTitle」：$reason"
     }
 
     init {
@@ -169,6 +254,11 @@ class PlaybackManager(
                 }
                 mediaController?.repeatMode = repeat.playerRepeatMode
                 mediaController?.shuffleModeEnabled = prefs.shuffleEnabled
+            }
+        }
+        scope.launch {
+            _playerState.collect { state ->
+                MusicWidgetUpdater.syncFromPlayerState(context, state)
             }
         }
     }
@@ -197,6 +287,8 @@ class PlaybackManager(
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
 
         scope.launch {
+            activeRecoveryJob?.cancel()
+            recoveryAttemptedTrackIds.clear()
             _playerState.update { it.copy(isBuffering = true, playbackError = null) }
             val resolvedTracks = tracks.mapIndexed { idx, track ->
                 val merged = mergeStoredFlags(track)
@@ -222,13 +314,19 @@ class PlaybackManager(
                 if (controller != null) {
                     controller.volume = 1f
                     val items = resolvedTracks.map { it.toMediaItem() }
+                    val targetTrack = resolvedTracks[safeIndex]
+                    val offlineReady = targetTrack.isLocalFile || targetTrack.isCachedOffline
+                    lastSeekAnchorFraction = 0f
                     _playerState.update {
                         it.copy(
                             queue = resolvedTracks,
                             currentIndex = safeIndex,
                             positionMs = 0L,
-                            durationMs = resolvedTracks[safeIndex].durationMs,
-                            isBuffering = true,
+                            durationMs = targetTrack.durationMs,
+                            bufferedPositionMs = if (offlineReady) targetTrack.durationMs else 0L,
+                            bufferedFraction = if (offlineReady) 1f else 0f,
+                            bufferedSegments = if (offlineReady) listOf(0f to 1f) else emptyList(),
+                            isBuffering = !offlineReady,
                             playbackError = null
                         )
                     }
@@ -285,6 +383,8 @@ class PlaybackManager(
     fun playAtQueueIndex(index: Int) {
         val controller = mediaController ?: return
         val track = _playerState.value.queue.getOrNull(index) ?: return
+        activeRecoveryJob?.cancel()
+        recoveryAttemptedTrackIds.remove(track.id)
         if (track.playableUri.startsWith("qingyin-proxy://")) {
             scope.launch {
                 _playerState.update { it.copy(isBuffering = true, playbackError = null) }
@@ -347,6 +447,7 @@ class PlaybackManager(
     fun clearQueue() {
         mediaController?.clearMediaItems()
         mediaController?.stop()
+        lastSeekAnchorFraction = 0f
         _playerState.update {
             it.copy(
                 queue = emptyList(),
@@ -354,7 +455,10 @@ class PlaybackManager(
                 isPlaying = false,
                 isBuffering = false,
                 positionMs = 0L,
-                durationMs = 0L
+                durationMs = 0L,
+                bufferedPositionMs = 0L,
+                bufferedFraction = 0f,
+                bufferedSegments = emptyList()
             )
         }
     }
@@ -398,6 +502,8 @@ class PlaybackManager(
     fun seekTo(positionMs: Long) {
         val controller = mediaController ?: return
         val target = positionMs.coerceAtLeast(0L)
+        val dur = _playerState.value.durationMs.coerceAtLeast(1L)
+        lastSeekAnchorFraction = (target.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
         controller.seekTo(target)
         _playerState.update { it.copy(positionMs = target) }
     }
@@ -418,8 +524,38 @@ class PlaybackManager(
 
     fun updateTrackInQueue(updated: TrackEntity) {
         _playerState.update { state ->
+            val updatedQueue = state.queue.map { if (it.id == updated.id) updated else it }
+            val isCurrent = state.currentTrack?.id == updated.id
+            val offlineReady = isCurrent && (updated.isLocalFile || updated.isCachedOffline)
             state.copy(
-                queue = state.queue.map { if (it.id == updated.id) updated else it }
+                queue = updatedQueue,
+                bufferedPositionMs = if (offlineReady) state.durationMs else state.bufferedPositionMs,
+                bufferedFraction = if (offlineReady) 1f else state.bufferedFraction,
+                bufferedSegments = if (offlineReady) listOf(0f to 1f) else state.bufferedSegments
+            )
+        }
+    }
+
+    fun clearCachedPathsInQueue(trackIds: Set<String>) {
+        if (trackIds.isEmpty()) return
+        _playerState.update { state ->
+            val updatedQueue = state.queue.map { track ->
+                if (track.id in trackIds && track.cachedFilePath != null) {
+                    track.copy(cachedFilePath = null)
+                } else {
+                    track
+                }
+            }
+            state.copy(queue = updatedQueue)
+        }
+    }
+
+    fun clearAllCachedPathsInQueue() {
+        _playerState.update { state ->
+            state.copy(
+                queue = state.queue.map { track ->
+                    if (track.cachedFilePath != null) track.copy(cachedFilePath = null) else track
+                }
             )
         }
     }
@@ -478,20 +614,84 @@ class PlaybackManager(
         positionTickerJob = scope.launch {
             while (isActive) {
                 val controller = mediaController
-                if (controller != null && controller.isPlaying) {
-                    val pos = controller.currentPosition.coerceAtLeast(0L)
-                    val dur = controller.duration.takeIf { it > 0L }
-                        ?: _playerState.value.currentTrack?.durationMs ?: 0L
-                    _playerState.update { it.copy(positionMs = pos, durationMs = dur) }
+                if (controller != null &&
+                    (controller.isPlaying || controller.isLoading || controller.playbackState == Player.STATE_BUFFERING)
+                ) {
+                    syncBufferAndPosition(controller)
+                    delay(if (controller.isPlaying) 200L else 400L)
+                } else {
+                    break
                 }
-                delay(200L)
             }
+            positionTickerJob = null
         }
     }
 
     private fun stopPositionTicker() {
         positionTickerJob?.cancel()
         positionTickerJob = null
+    }
+
+    private fun syncBufferAndPosition(controller: MediaController) {
+        val currentState = _playerState.value
+        val track = currentState.currentTrack
+        val pos = controller.currentPosition.coerceAtLeast(0L)
+        val dur = controller.duration.takeIf { it > 0L } ?: track?.durationMs ?: 0L
+
+        if (track != null && (track.isLocalFile || track.isCachedOffline)) {
+            _playerState.update {
+                it.copy(
+                    positionMs = pos,
+                    durationMs = dur,
+                    bufferedPositionMs = dur,
+                    bufferedFraction = 1f,
+                    bufferedSegments = listOf(0f to 1f)
+                )
+            }
+            return
+        }
+
+        val rawBufferedMs = controller.bufferedPosition.coerceAtLeast(pos)
+        val clampedBufferedMs = if (dur > 0L) rawBufferedMs.coerceAtMost(dur) else rawBufferedMs
+        val bufferedFrac = when {
+            dur > 0L -> (clampedBufferedMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            else -> (controller.bufferedPercentage.coerceIn(0, 100) / 100f)
+        }
+        val posFrac = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+        val segStart = minOf(lastSeekAnchorFraction, posFrac).coerceIn(0f, bufferedFrac)
+        val mergedSegments = mergeBufferedSegments(currentState.bufferedSegments, segStart, bufferedFrac)
+
+        _playerState.update {
+            it.copy(
+                positionMs = pos,
+                durationMs = dur,
+                bufferedPositionMs = clampedBufferedMs,
+                bufferedFraction = bufferedFrac,
+                bufferedSegments = mergedSegments
+            )
+        }
+    }
+
+    private fun mergeBufferedSegments(
+        existing: List<Pair<Float, Float>>,
+        start: Float,
+        end: Float
+    ): List<Pair<Float, Float>> {
+        val s = start.coerceIn(0f, 1f)
+        val e = end.coerceIn(0f, 1f)
+        if (e - s < 0.002f) return existing
+
+        val sorted = (existing + (s to e)).sortedBy { it.first }
+        val merged = mutableListOf<Pair<Float, Float>>()
+        for ((curStart, curEnd) in sorted) {
+            val last = merged.lastOrNull()
+            if (last == null || curStart > last.second + 0.015f) {
+                merged.add(curStart to curEnd)
+            } else {
+                merged[merged.lastIndex] = last.first to maxOf(last.second, curEnd)
+            }
+        }
+        return merged
     }
 
     private suspend fun mergeStoredFlags(track: TrackEntity): TrackEntity {

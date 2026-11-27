@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,6 +31,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleWidgetLaunchIntent(intent)
         setContent {
             QingYinTheme {
                 QingYinApp(
@@ -39,5 +41,23 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWidgetLaunchIntent(intent)
+    }
+
+    private fun handleWidgetLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false) == true &&
+            appContainer.playbackManager.playerState.value.currentTrack != null
+        ) {
+            playerViewModel.expandPlayer()
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_NOW_PLAYING = "extra_open_now_playing"
     }
 }

@@ -41,6 +41,21 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".widget.QingYinMusicWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_music_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.aistudio.qingyin.widget.ACTION_PLAY_PAUSE" />
+                <action android:name="com.aistudio.qingyin.widget.ACTION_SKIP_NEXT" />
+                <action android:name="com.aistudio.qingyin.widget.ACTION_SKIP_PREVIOUS" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/qingyin_music_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

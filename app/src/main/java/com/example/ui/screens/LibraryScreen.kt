@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -195,7 +196,7 @@ fun LibraryScreen(
                 LibraryCategoryRow(
                     icon = Icons.Rounded.CloudDone,
                     title = stringResource(R.string.category_offline_cache),
-                    trailingLabel = if (cachedCount > 0) "$cachedCount · $cachedSizeLabel" else "0",
+                    trailingLabel = if (cachedCount > 0) "$cachedCount 首 · $cachedSizeLabel" else "空间管理",
                     onClick = { onOpenBuiltInCollection(BuiltInCollectionType.OFFLINE_CACHE) },
                     testTag = "category_offline"
                 )
@@ -466,6 +467,20 @@ fun LibraryScreen(
                         onCreatePlaylistClick()
                     },
                     testTag = "sheet_new_playlist"
+                )
+                ImportSheetOption(
+                    icon = Icons.Rounded.Storage,
+                    title = stringResource(R.string.cache_manager_title),
+                    subtitle = if (cachedCount > 0) {
+                        "当前已缓存 $cachedCount 首（占用 $cachedSizeLabel），支持单曲与批量释放空间"
+                    } else {
+                        "查看离线音频存储统计仪表板并管理本机缓存空间"
+                    },
+                    onClick = {
+                        showImportSheet = false
+                        onOpenBuiltInCollection(BuiltInCollectionType.OFFLINE_CACHE)
+                    },
+                    testTag = "sheet_offline_cache_manager"
                 )
             }
         }

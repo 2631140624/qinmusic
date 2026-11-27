@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.CacheStorageStats
+import com.example.data.local.formatStorageSize
 import com.example.data.model.ParsedLyrics
 import com.example.data.model.TrackEntity
 import com.example.data.repository.MusicRepository
@@ -50,9 +52,19 @@ class PlayerViewModel(
     )
 
     val downloadProgress: StateFlow<Map<String, Float>> = repository.downloadProgress
+    val cacheStorageStats: StateFlow<CacheStorageStats> = repository.cacheStorageStats
 
     private val _lyricsState = MutableStateFlow(LyricsUiState())
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
+
+    val showLyricsTranslation: StateFlow<Boolean> = repository.preferencesFlow
+        .map { it.showLyricsTranslation }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = true
+        )
 
     private val _isPlayerExpanded = MutableStateFlow(false)
     val isPlayerExpanded: StateFlow<Boolean> = _isPlayerExpanded.asStateFlow()
@@ -61,6 +73,9 @@ class PlayerViewModel(
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
     init {
+        viewModelScope.launch {
+            repository.refreshCacheStorageStats()
+        }
         viewModelScope.launch {
             playerState
                 .map { it.currentTrack }
@@ -121,9 +136,59 @@ class PlayerViewModel(
 
     fun removeOfflineCache(track: TrackEntity) {
         viewModelScope.launch {
-            repository.removeOfflineCache(track.id)
+            val result = repository.removeOfflineCache(track.id)
             playbackManager.updateTrackInQueue(track.copy(cachedFilePath = null))
-            _toastMessage.tryEmit("已清除「${track.title}」的离线缓存")
+            val freed = if (result.freedBytes > 0L) "（释放 ${formatStorageSize(result.freedBytes)}）" else ""
+            _toastMessage.tryEmit("已清除「${track.title}」离线缓存$freed")
+        }
+    }
+
+    fun removeOfflineCaches(trackIds: Collection<String>) {
+        val idSet = trackIds.toSet()
+        if (idSet.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.removeOfflineCaches(idSet)
+            playbackManager.clearCachedPathsInQueue(idSet)
+            if (result.clearedCount > 0) {
+                _toastMessage.tryEmit(
+                    "已批量清除 ${result.clearedCount} 首离线缓存，释放 ${formatStorageSize(result.freedBytes)}"
+                )
+            } else {
+                _toastMessage.tryEmit("所选曲目暂无可清除的离线缓存")
+            }
+        }
+    }
+
+    fun clearAllOfflineCaches() {
+        viewModelScope.launch {
+            val result = repository.clearAllOfflineCaches()
+            playbackManager.clearAllCachedPathsInQueue()
+            if (result.clearedCount > 0 || result.freedBytes > 0L) {
+                _toastMessage.tryEmit(
+                    "已清空全部离线缓存（${result.clearedCount} 首），释放 ${formatStorageSize(result.freedBytes)}"
+                )
+            } else {
+                _toastMessage.tryEmit("当前没有可清理的离线缓存文件")
+            }
+        }
+    }
+
+    fun cleanOrphanCacheFiles() {
+        viewModelScope.launch {
+            val result = repository.cleanOrphanCacheFiles()
+            if (result.clearedCount > 0 || result.freedBytes > 0L) {
+                _toastMessage.tryEmit(
+                    "已清理 ${result.clearedCount} 个冗余缓存碎片，释放 ${formatStorageSize(result.freedBytes)}"
+                )
+            } else {
+                _toastMessage.tryEmit("未发现冗余缓存碎片")
+            }
+        }
+    }
+
+    fun refreshCacheStorageStats() {
+        viewModelScope.launch {
+            repository.refreshCacheStorageStats()
         }
     }
 
@@ -140,9 +205,20 @@ class PlayerViewModel(
             val parsed = repository.importLocalLrcForTrack(track, uri)
             if (parsed.lines.isNotEmpty()) {
                 _lyricsState.value = LyricsUiState(trackId = track.id, isLoading = false, parsed = parsed)
-                _toastMessage.tryEmit("已成功导入 LRC 歌词")
+                _toastMessage.tryEmit(if (parsed.hasTranslation) "已成功导入双语 LRC 歌词" else "已成功导入 LRC 歌词")
             } else {
                 _toastMessage.tryEmit("未能解析该歌词文件")
+            }
+        }
+    }
+
+    fun toggleLyricsTranslation() {
+        val next = !showLyricsTranslation.value
+        viewModelScope.launch {
+            repository.saveShowLyricsTranslation(next)
+            val state = _lyricsState.value
+            if (next && !state.isLoading && state.parsed.lines.isNotEmpty() && !state.parsed.hasTranslation) {
+                _toastMessage.tryEmit("已开启显示翻译（当前曲目暂未匹配到双语译文）")
             }
         }
     }

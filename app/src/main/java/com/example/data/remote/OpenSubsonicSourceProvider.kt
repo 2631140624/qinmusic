@@ -1,6 +1,8 @@
 package com.example.data.remote
 
 import com.example.data.local.MusicDao
+import com.example.data.local.MusicSourceConfigManager
+import com.example.data.model.AudioQuality
 import com.example.data.model.MusicSourceType
 import com.example.data.model.SubsonicServerEntity
 import com.example.data.model.TrackEntity
@@ -15,7 +17,8 @@ import java.util.UUID
 
 class OpenSubsonicSourceProvider(
     private val okHttpClient: OkHttpClient,
-    private val musicDao: MusicDao
+    private val musicDao: MusicDao,
+    private val configManager: MusicSourceConfigManager
 ) : MusicSourceProvider {
 
     override val sourceType: MusicSourceType = MusicSourceType.OPENSUBSONIC
@@ -27,10 +30,11 @@ class OpenSubsonicSourceProvider(
             val server = musicDao.getActiveSubsonicServer()
                 ?: throw IllegalStateException("尚未配置 Navidrome / OpenSubsonic 服务器，请点击右上角「自建音源」添加。")
 
+            val quality = configManager.currentConfig().proxySettings.audioQuality
             val url = buildSubsonicUrl(server, "getRandomSongs", mapOf("size" to "30"))
             val root = executeSubsonicJson(url)
             val songs = root.optJSONObject("randomSongs")?.optJSONArray("song") ?: return@runCatching emptyList()
-            parseSongsArray(server, songs)
+            parseSongsArray(server, songs, quality)
         }
     }
 
@@ -39,6 +43,7 @@ class OpenSubsonicSourceProvider(
             val server = musicDao.getActiveSubsonicServer()
                 ?: throw IllegalStateException("尚未配置自建开源音源服务器")
 
+            val quality = configManager.currentConfig().proxySettings.audioQuality
             val url = buildSubsonicUrl(
                 server,
                 "search3",
@@ -46,7 +51,7 @@ class OpenSubsonicSourceProvider(
             )
             val root = executeSubsonicJson(url)
             val songs = root.optJSONObject("searchResult3")?.optJSONArray("song") ?: return@runCatching emptyList()
-            parseSongsArray(server, songs)
+            parseSongsArray(server, songs, quality)
         }
     }
 
@@ -60,7 +65,11 @@ class OpenSubsonicSourceProvider(
         }
     }
 
-    private fun parseSongsArray(server: SubsonicServerEntity, songs: org.json.JSONArray): List<TrackEntity> {
+    private fun parseSongsArray(
+        server: SubsonicServerEntity,
+        songs: org.json.JSONArray,
+        quality: AudioQuality
+    ): List<TrackEntity> {
         val list = mutableListOf<TrackEntity>()
         for (i in 0 until songs.length()) {
             val song = songs.optJSONObject(i) ?: continue
@@ -72,9 +81,19 @@ class OpenSubsonicSourceProvider(
             val suffix = song.optString("suffix", "mp3").uppercase()
             val coverArtId = song.optString("coverArt").takeIf { it.isNotBlank() }
 
-            val streamUrl = buildSubsonicUrl(server, "stream", mapOf("id" to id))
+            val streamParams = when (quality) {
+                AudioQuality.LOSSLESS -> mapOf("id" to id, "format" to "raw")
+                AudioQuality.HIGH -> mapOf("id" to id, "maxBitRate" to "320", "format" to "mp3")
+                AudioQuality.STANDARD -> mapOf("id" to id, "maxBitRate" to "128", "format" to "mp3")
+            }
+            val streamUrl = buildSubsonicUrl(server, "stream", streamParams)
             val artworkUrl = coverArtId?.let {
                 buildSubsonicUrl(server, "getCoverArt", mapOf("id" to it, "size" to "512"))
+            }
+            val effectiveFormat = when (quality) {
+                AudioQuality.LOSSLESS -> suffix.ifBlank { "FLAC" }
+                AudioQuality.HIGH -> "HQ"
+                AudioQuality.STANDARD -> "128K"
             }
 
             list.add(
@@ -87,7 +106,7 @@ class OpenSubsonicSourceProvider(
                     artworkUrl = artworkUrl,
                     streamUrl = streamUrl,
                     sourceType = MusicSourceType.OPENSUBSONIC.id,
-                    audioFormat = suffix.ifBlank { "MP3" },
+                    audioFormat = effectiveFormat,
                     inLibrary = false
                 )
             )

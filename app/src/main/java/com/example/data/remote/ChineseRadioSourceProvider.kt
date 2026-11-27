@@ -12,6 +12,8 @@ import org.json.JSONArray
 /**
  * Dedicated Chinese-language & Mandopop/Cantopop open-source live music radio provider
  * backed by Radio Browser's community API (no API key required).
+ * Filters strictly for verified online streams (`lastcheckok=1`) and excludes unsupported
+ * playlist wrappers (`.pls`, `.asx`, plain `.m3u`) so stations start reliably in Media3.
  */
 class ChineseRadioSourceProvider(
     private val okHttpClient: OkHttpClient
@@ -21,8 +23,10 @@ class ChineseRadioSourceProvider(
 
     private val mirrors = listOf(
         "https://de1.api.radio-browser.info",
+        "https://de2.api.radio-browser.info",
+        "https://fi1.api.radio-browser.info",
         "https://at1.api.radio-browser.info",
-        "https://nl1.api.radio-browser.info"
+        "https://all.api.radio-browser.info"
     )
 
     override fun getGenres(): List<String> = listOf(
@@ -48,7 +52,6 @@ class ChineseRadioSourceProvider(
             if (stations.isNotEmpty()) {
                 stations
             } else {
-                // Fallback to broader Chinese tag query if a narrow filter returns empty
                 queryWithMirrors(mapOf("tag" to "chinese"))
             }
         }
@@ -73,29 +76,31 @@ class ChineseRadioSourceProvider(
                     .addQueryParameter("order", "votes")
                     .addQueryParameter("reverse", "true")
                     .addQueryParameter("hidebroken", "true")
-                    .addQueryParameter("limit", "30")
+                    .addQueryParameter("limit", "50")
                 extraParams.forEach { (k, v) ->
                     if (v.isNotBlank()) urlBuilder.addQueryParameter(k, v)
                 }
 
                 val request = Request.Builder()
                     .url(urlBuilder.build())
-                    .header("User-Agent", "QingYinPlayer/1.0 (https://github.com/qingyin-player)")
+                    .header("User-Agent", ProxyAutoProber.BROWSER_USER_AGENT)
                     .header("Accept", "application/json")
                     .build()
 
                 okHttpClient.newCall(request).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     val array = JSONArray(resp.body?.string().orEmpty())
-                    val results = mutableListOf<TrackEntity>()
+                    val candidates = mutableListOf<Pair<Int, TrackEntity>>()
                     val seenUrls = mutableSetOf<String>()
                     for (i in 0 until array.length()) {
                         val obj = array.optJSONObject(i) ?: continue
+                        if (obj.optInt("lastcheckok", 0) != 1) continue
                         val uuid = obj.optString("stationuuid").takeIf { it.isNotBlank() } ?: continue
                         val name = obj.optString("name").trim().takeIf { it.isNotBlank() } ?: continue
                         val streamUrl = obj.optString("url_resolved").takeIf { it.startsWith("http") }
                             ?: obj.optString("url").takeIf { it.startsWith("http") }
                             ?: continue
+                        if (!RadioBrowserSourceProvider.isExoPlayerFriendlyRadioUrl(streamUrl)) continue
                         if (!seenUrls.add(streamUrl)) continue
 
                         val favicon = obj.optString("favicon").takeIf { it.startsWith("http") }
@@ -108,6 +113,7 @@ class ChineseRadioSourceProvider(
                             .joinToString(" · ")
                         val bitrate = obj.optInt("bitrate", 0)
                         val codec = obj.optString("codec").uppercase().ifBlank { "LIVE" }
+                        val isHls = obj.optInt("hls", 0) == 1 || streamUrl.lowercase().contains(".m3u8")
 
                         val subtitle = listOfNotNull(
                             country,
@@ -115,8 +121,10 @@ class ChineseRadioSourceProvider(
                             bitrate.takeIf { it > 0 }?.let { "${it}kbps" }
                         ).joinToString(" · ").ifBlank { "华语音乐直播电台" }
 
-                        results.add(
-                            TrackEntity(
+                        // Rank verified direct MP3/AAC streams slightly higher for instant startup
+                        val priority = (if (!isHls) 2 else 0) + (if (codec in setOf("MP3", "AAC", "AAC+")) 1 else 0)
+                        candidates.add(
+                            priority to TrackEntity(
                                 id = "cn_radio_$uuid",
                                 title = name,
                                 artist = subtitle,
@@ -131,7 +139,10 @@ class ChineseRadioSourceProvider(
                             )
                         )
                     }
-                    return results
+                    return candidates
+                        .sortedByDescending { it.first }
+                        .map { it.second }
+                        .take(30)
                 }
             } catch (e: Exception) {
                 lastError = e

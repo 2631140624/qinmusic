@@ -1,5 +1,7 @@
 package com.example.data.remote
 
+import com.example.data.local.MusicSourceConfigManager
+import com.example.data.model.AudioQuality
 import com.example.data.model.MusicSourceType
 import com.example.data.model.TrackEntity
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +16,8 @@ import org.json.JSONObject
 import java.net.URLEncoder
 
 class InternetArchiveSourceProvider(
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val configManager: MusicSourceConfigManager
 ) : MusicSourceProvider {
 
     override val sourceType: MusicSourceType = MusicSourceType.INTERNET_ARCHIVE
@@ -64,7 +67,7 @@ class InternetArchiveSourceProvider(
 
         val searchReq = Request.Builder()
             .url(searchUrl)
-            .header("User-Agent", "QingYinPlayer/1.0")
+            .header("User-Agent", ProxyAutoProber.BROWSER_USER_AGENT)
             .build()
 
         val identifiers = okHttpClient.newCall(searchReq).execute().use { resp ->
@@ -86,49 +89,74 @@ class InternetArchiveSourceProvider(
             }
         }
 
-        // Resolve playable audio files in parallel (limit to first 10 items for snappy loading)
-        identifiers.take(10).map { (identifier, itemTitle, itemCreator) ->
+        val quality = configManager.currentConfig().proxySettings.audioQuality
+        // Limit concurrent metadata calls to avoid Archive.org rate throttling
+        identifiers.take(6).map { (identifier, itemTitle, itemCreator) ->
             async(Dispatchers.IO) {
-                resolveTracksFromItem(identifier, itemTitle, itemCreator)
+                resolveTracksFromItem(identifier, itemTitle, itemCreator, quality)
             }
-        }.awaitAll().flatten().take(30)
+        }.awaitAll().flatten().take(24)
     }
 
     private fun resolveTracksFromItem(
         identifier: String,
         itemTitle: String,
-        itemCreator: String
+        itemCreator: String,
+        quality: AudioQuality
     ): List<TrackEntity> {
         return runCatching {
             val req = Request.Builder()
                 .url("https://archive.org/metadata/$identifier")
-                .header("User-Agent", "QingYinPlayer/1.0")
+                .header("User-Agent", ProxyAutoProber.BROWSER_USER_AGENT)
                 .build()
 
             okHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 val root = JSONObject(resp.body?.string().orEmpty())
+                if (root.optBoolean("is_dark", false)) return emptyList()
+                val meta = root.optJSONObject("metadata")
+                if (meta?.optString("access-restricted-item").equals("true", ignoreCase = true)) {
+                    return emptyList()
+                }
                 val files = root.optJSONArray("files") ?: return emptyList()
 
                 val flacFiles = mutableListOf<JSONObject>()
-                val mp3Files = mutableListOf<JSONObject>()
+                val standardMp3Files = mutableListOf<JSONObject>()
+                val highMp3Files = mutableListOf<JSONObject>()
 
                 for (i in 0 until files.length()) {
                     val f = files.optJSONObject(i) ?: continue
+                    if (f.optString("private").equals("true", ignoreCase = true)) continue
+                    if (f.optString("source").equals("metadata", ignoreCase = true)) continue
+                    val sizeBytes = f.optString("size").toLongOrNull()
+                    if (sizeBytes != null && sizeBytes < 10_000L) continue
                     val name = f.optString("name")
-                    if (name.isBlank() || name.contains("_64kb")) continue
+                    if (name.isBlank()) continue
                     val lower = name.lowercase()
                     when {
-                        lower.endsWith(".mp3") -> mp3Files.add(f)
                         lower.endsWith(".flac") -> flacFiles.add(f)
+                        lower.endsWith(".mp3") && lower.contains("_64kb") -> standardMp3Files.add(f)
+                        lower.endsWith(".mp3") -> highMp3Files.add(f)
                     }
                 }
 
-                // Prefer MP3 for fast streaming, or FLAC if available (tag format accurately)
-                val chosenFiles = if (mp3Files.isNotEmpty()) {
-                    mp3Files.take(3)
-                } else {
-                    flacFiles.take(2)
+                // Select audio stream tier matching user's configured AudioQuality
+                val chosenFiles = when (quality) {
+                    AudioQuality.LOSSLESS -> when {
+                        flacFiles.isNotEmpty() -> flacFiles.take(2)
+                        highMp3Files.isNotEmpty() -> highMp3Files.take(3)
+                        else -> standardMp3Files.take(3)
+                    }
+                    AudioQuality.HIGH -> when {
+                        highMp3Files.isNotEmpty() -> highMp3Files.take(3)
+                        flacFiles.isNotEmpty() -> flacFiles.take(2)
+                        else -> standardMp3Files.take(3)
+                    }
+                    AudioQuality.STANDARD -> when {
+                        standardMp3Files.isNotEmpty() -> standardMp3Files.take(3)
+                        highMp3Files.isNotEmpty() -> highMp3Files.take(3)
+                        else -> flacFiles.take(2)
+                    }
                 }
 
                 val artworkUrl = "https://archive.org/services/img/$identifier"

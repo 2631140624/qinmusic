@@ -83,12 +83,14 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.data.local.CacheStorageStats
 import com.example.data.model.TrackEntity
 import com.example.player.EqPreset
 import com.example.player.EqualizerState
 import com.example.player.PlayerState
 import com.example.player.RepeatModeOption
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.BufferProgressIndicator
 import com.example.ui.components.EqualizerBottomSheet
 import com.example.ui.components.SleepTimerBottomSheet
 import com.example.ui.components.formatDuration
@@ -104,10 +106,13 @@ private enum class NowPlayingViewMode {
 fun NowPlayingSheet(
     playerState: PlayerState,
     lyricsState: LyricsUiState,
+    showLyricsTranslation: Boolean,
     equalizerState: EqualizerState,
     equalizerPresets: List<EqPreset>,
     isFavorite: Boolean,
     isCached: Boolean,
+    cachedIds: Set<String>,
+    cacheStorageStats: CacheStorageStats,
     downloadProgress: Float?,
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -118,11 +123,15 @@ fun NowPlayingSheet(
     onCycleRepeat: () -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onCacheOrRemoveOffline: (TrackEntity) -> Unit,
+    onClearSingleCache: (TrackEntity) -> Unit,
+    onClearBatchCache: (Set<String>) -> Unit,
+    onOpenCacheManager: () -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
     onClearQueue: () -> Unit,
+    onToggleLyricsTranslation: () -> Unit,
     onRefreshLyrics: (TrackEntity) -> Unit,
     onImportLocalLrc: (TrackEntity, android.net.Uri) -> Unit,
     onToggleEq: (Boolean) -> Unit,
@@ -323,6 +332,8 @@ fun NowPlayingSheet(
                             track = track,
                             playerState = playerState,
                             isFavorite = isFavorite,
+                            isCached = isCached,
+                            downloadProgress = downloadProgress,
                             onToggleFavorite = { onToggleFavorite(track) },
                             onSeekTo = onSeekTo,
                             onTogglePlayPause = onTogglePlayPause,
@@ -337,6 +348,10 @@ fun NowPlayingSheet(
                         LyricsOverlay(
                             lyricsState = lyricsState,
                             positionMs = playerState.positionMs,
+                            isPlaying = playerState.isPlaying,
+                            ambientPalette = ambient,
+                            showTranslation = showLyricsTranslation,
+                            onToggleTranslation = onToggleLyricsTranslation,
                             onSeekTo = onSeekTo,
                             onRefreshLyrics = { onRefreshLyrics(track) },
                             onImportLrcClick = {
@@ -350,10 +365,15 @@ fun NowPlayingSheet(
                             queue = playerState.queue,
                             currentIndex = playerState.currentIndex,
                             isPlaying = playerState.isPlaying,
+                            cachedIds = cachedIds,
+                            cacheStorageStats = cacheStorageStats,
                             onPlayAtIndex = onPlayQueueIndex,
                             onMoveItem = onMoveQueueItem,
                             onRemoveItem = onRemoveQueueItem,
-                            onClearQueue = onClearQueue
+                            onClearQueue = onClearQueue,
+                            onClearSingleCache = onClearSingleCache,
+                            onClearBatchCache = onClearBatchCache,
+                            onOpenCacheManager = onOpenCacheManager
                         )
                     }
                 }
@@ -523,6 +543,8 @@ private fun CoverPlayerContent(
     track: TrackEntity,
     playerState: PlayerState,
     isFavorite: Boolean,
+    isCached: Boolean,
+    downloadProgress: Float?,
     onToggleFavorite: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -651,6 +673,18 @@ private fun CoverPlayerContent(
                     .fillMaxWidth()
                     .testTag("now_playing_slider")
             )
+            // Segmented light-gray buffer & offline readiness progress bar beneath slider
+            BufferProgressIndicator(
+                track = track,
+                playerState = playerState,
+                isCached = isCached,
+                downloadProgress = downloadProgress,
+                currentFraction = currentFraction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween

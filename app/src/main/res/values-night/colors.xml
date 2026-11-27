@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Apple Music Minimalist Widget Palette (Dark) -->
+    <color name="widget_surface">#FF161618</color>
+    <color name="widget_border">#FF2C2C2E</color>
+    <color name="widget_text_primary">#FFF5F5F7</color>
+    <color name="widget_text_secondary">#FF98989D</color>
+    <color name="widget_accent">#FFFF375F</color>
+    <color name="widget_accent_container">#29FF375F</color>
+    <color name="widget_progress_track">#FF2C2C2E</color>
+    <color name="widget_control_tint">#FFF5F5F7</color>
+    <color name="widget_control_surface">#FF242426</color>
+</resources>

@@ -41,17 +41,19 @@ internal object QqMusicApiAdapter {
         executeGet: (url: String, cookie: String?) -> String
     ): String? {
         val cleanBase = baseUrl.trimEnd('/')
-        val typeParam = when {
-            bitrate >= 740 -> "flac"
-            bitrate >= 320 -> "320"
-            else -> "128"
+        val typeCandidates = when {
+            bitrate >= 740 -> listOf("flac", "320", "128")
+            bitrate >= 256 -> listOf("320", "128")
+            else -> listOf("128")
         }
         val encodedMid = URLEncoder.encode(songMid, "UTF-8")
 
-        // 1. Primary jsososo/QQMusicApi & Rain120 endpoint: /song/url?id=<mid>&type=<type>
-        runCatching {
-            val root = JSONObject(executeGet("$cleanBase/song/url?id=$encodedMid&type=$typeParam", cookie))
-            extractUrlFromResponse(root, songMid)?.let { return it }
+        // 1. Primary jsososo/QQMusicApi & Rain120 endpoint with graceful downgrade: /song/url?id=<mid>&type=<type>
+        for (typeParam in typeCandidates) {
+            runCatching {
+                val root = JSONObject(executeGet("$cleanBase/song/url?id=$encodedMid&type=$typeParam", cookie))
+                extractUrlFromResponse(root, songMid)?.let { return it }
+            }
         }
 
         // 2. Fallback /song/urls?id=<mid>
@@ -72,15 +74,12 @@ internal object QqMusicApiAdapter {
         return runCatching {
             val root = JSONObject(executeGet("$cleanBase/lyric?songmid=$encodedMid", cookie))
             val data = root.optJSONObject("data") ?: root
-            val rawLyric = decodeMaybeBase64(data.optString("lyric"))
+            val rawLyric = decodeMaybeBase64(data.optString("lyric")).takeIf { it.isNotBlank() }
             val rawTrans = decodeMaybeBase64(data.optString("trans").ifBlank { data.optString("tlyric") })
-            val merged = when {
-                rawLyric.isBlank() && rawTrans.isBlank() -> return@runCatching null
-                rawTrans.isBlank() -> rawLyric
-                rawLyric.isBlank() -> rawTrans
-                else -> "$rawLyric\n$rawTrans"
-            }
-            LrcParser.parse(merged, sourceLabel = "QQ音乐开源代理歌词") to merged
+                .takeIf { it.isNotBlank() }
+            val encoded = LrcParser.encodeBilingualRaw(rawLyric, rawTrans) ?: return@runCatching null
+            val label = if (rawTrans != null) "QQ音乐双语同步歌词" else "QQ音乐开源代理歌词"
+            LrcParser.parseBilingual(rawLyric, rawTrans, sourceLabel = label) to encoded
         }.getOrNull()
     }
 
@@ -144,14 +143,14 @@ internal object QqMusicApiAdapter {
     private fun extractUrlFromResponse(root: JSONObject, songMid: String): String? {
         val dataObj = root.optJSONObject("data")
         val fromMap = dataObj?.optString(songMid)?.takeIf { it.startsWith("http") }
-        if (fromMap != null) return fromMap.replace("http://", "https://")
+        if (fromMap != null) return fromMap
 
         val fromDirectData = root.optString("data").takeIf { it.startsWith("http") }
-        if (fromDirectData != null) return fromDirectData.replace("http://", "https://")
+        if (fromDirectData != null) return fromDirectData
 
         val fromUrlField = dataObj?.optString("url")?.takeIf { it.startsWith("http") }
             ?: root.optString("url").takeIf { it.startsWith("http") }
-        return fromUrlField?.replace("http://", "https://")
+        return fromUrlField
     }
 
     private fun decodeMaybeBase64(raw: String): String {

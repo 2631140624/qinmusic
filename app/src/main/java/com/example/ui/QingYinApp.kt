@@ -54,6 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.formatStorageSize
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.TrackEntity
 import com.example.ui.components.MiniPlayerBar
@@ -68,6 +69,7 @@ import com.example.ui.screens.CollectionDetailScreen
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingSheet
+import com.example.ui.screens.OfflineCacheManagerScreen
 import com.example.ui.screens.SearchScreen
 import com.example.viewmodel.DiscoverSearchViewModel
 import com.example.viewmodel.LibraryViewModel
@@ -99,11 +101,13 @@ fun QingYinApp(
 ) {
     val playerState by playerViewModel.playerState.collectAsStateWithLifecycle()
     val lyricsState by playerViewModel.lyricsState.collectAsStateWithLifecycle()
+    val showLyricsTranslation by playerViewModel.showLyricsTranslation.collectAsStateWithLifecycle()
     val equalizerState by playerViewModel.equalizerState.collectAsStateWithLifecycle()
     val isPlayerExpanded by playerViewModel.isPlayerExpanded.collectAsStateWithLifecycle()
     val favoriteIds by playerViewModel.favoriteIds.collectAsStateWithLifecycle()
     val cachedIds by playerViewModel.cachedIds.collectAsStateWithLifecycle()
     val downloadProgress by playerViewModel.downloadProgress.collectAsStateWithLifecycle()
+    val cacheStorageStats by playerViewModel.cacheStorageStats.collectAsStateWithLifecycle()
 
     val libraryTracks by libraryViewModel.libraryTracks.collectAsStateWithLifecycle()
     val localTracks by libraryViewModel.localTracks.collectAsStateWithLifecycle()
@@ -315,9 +319,7 @@ fun QingYinApp(
                                     LibraryScreen(
                                         localCount = localTracks.size,
                                         cachedCount = cachedTracks.size,
-                                        cachedSizeLabel = remember(cachedTracks.size) {
-                                            libraryViewModel.getTotalOfflineCacheSizeLabel()
-                                        },
+                                        cachedSizeLabel = formatStorageSize(cacheStorageStats.totalCacheBytes),
                                         favoriteCount = favoriteTracks.size,
                                         recentCount = recentlyPlayedTracks.size,
                                         playlists = playlists,
@@ -353,38 +355,59 @@ fun QingYinApp(
                                 }
 
                                 is LibraryDestination.BuiltIn -> {
-                                    val tracks = when (dest.type) {
-                                        BuiltInCollectionType.LOCAL -> localTracks
-                                        BuiltInCollectionType.OFFLINE_CACHE -> cachedTracks
-                                        BuiltInCollectionType.FAVORITES -> favoriteTracks
-                                        BuiltInCollectionType.RECENTLY_PLAYED -> recentlyPlayedTracks
-                                    }
-                                    CollectionDetailScreen(
-                                        title = dest.type.title,
-                                        subtitle = dest.type.subtitle,
-                                        coverArtworkUrl = null,
-                                        tracks = tracks,
-                                        currentTrackId = playerState.currentTrack?.id,
-                                        isPlaying = playerState.isPlaying,
-                                        cachedIds = cachedIds,
-                                        downloadProgress = downloadProgress,
-                                        bottomPadding = listBottomPadding,
-                                        showImportButton = dest.type == BuiltInCollectionType.LOCAL,
-                                        onBack = { libraryDestination = LibraryDestination.Root },
-                                        onPlayAll = { playTracksWithNotifCheck(tracks, 0) },
-                                        onShufflePlay = {
-                                            if (tracks.isNotEmpty()) {
-                                                playTracksWithNotifCheck(tracks.shuffled(), 0)
+                                    if (dest.type == BuiltInCollectionType.OFFLINE_CACHE) {
+                                        OfflineCacheManagerScreen(
+                                            cachedTracks = cachedTracks,
+                                            storageStats = cacheStorageStats,
+                                            currentTrackId = playerState.currentTrack?.id,
+                                            isPlaying = playerState.isPlaying,
+                                            bottomPadding = listBottomPadding,
+                                            onBack = { libraryDestination = LibraryDestination.Root },
+                                            onRefreshStats = { playerViewModel.refreshCacheStorageStats() },
+                                            onPlayTracks = playTracksWithNotifCheck,
+                                            onClearSingleCache = { playerViewModel.removeOfflineCache(it) },
+                                            onClearBatchCaches = { playerViewModel.removeOfflineCaches(it) },
+                                            onClearAllCaches = { playerViewModel.clearAllOfflineCaches() },
+                                            onCleanOrphanFiles = { playerViewModel.cleanOrphanCacheFiles() },
+                                            onNavigateDiscover = {
+                                                libraryDestination = LibraryDestination.Root
+                                                currentTab = MainTab.DISCOVER
                                             }
-                                        },
-                                        onPlayTrackAt = { idx -> playTracksWithNotifCheck(tracks, idx) },
-                                        onTrackMoreClick = { track ->
-                                            optionsPlaylistContextId = null
-                                            optionsTargetTrack = track
-                                        },
-                                        onTrackCacheClick = handleCacheToggle,
-                                        onImportLocalClick = { importFilesLauncher.launch(arrayOf("audio/*")) }
-                                    )
+                                        )
+                                    } else {
+                                        val tracks = when (dest.type) {
+                                            BuiltInCollectionType.LOCAL -> localTracks
+                                            BuiltInCollectionType.OFFLINE_CACHE -> cachedTracks
+                                            BuiltInCollectionType.FAVORITES -> favoriteTracks
+                                            BuiltInCollectionType.RECENTLY_PLAYED -> recentlyPlayedTracks
+                                        }
+                                        CollectionDetailScreen(
+                                            title = dest.type.title,
+                                            subtitle = dest.type.subtitle,
+                                            coverArtworkUrl = null,
+                                            tracks = tracks,
+                                            currentTrackId = playerState.currentTrack?.id,
+                                            isPlaying = playerState.isPlaying,
+                                            cachedIds = cachedIds,
+                                            downloadProgress = downloadProgress,
+                                            bottomPadding = listBottomPadding,
+                                            showImportButton = dest.type == BuiltInCollectionType.LOCAL,
+                                            onBack = { libraryDestination = LibraryDestination.Root },
+                                            onPlayAll = { playTracksWithNotifCheck(tracks, 0) },
+                                            onShufflePlay = {
+                                                if (tracks.isNotEmpty()) {
+                                                    playTracksWithNotifCheck(tracks.shuffled(), 0)
+                                                }
+                                            },
+                                            onPlayTrackAt = { idx -> playTracksWithNotifCheck(tracks, idx) },
+                                            onTrackMoreClick = { track ->
+                                                optionsPlaylistContextId = null
+                                                optionsTargetTrack = track
+                                            },
+                                            onTrackCacheClick = handleCacheToggle,
+                                            onImportLocalClick = { importFilesLauncher.launch(arrayOf("audio/*")) }
+                                        )
+                                    }
                                 }
 
                                 is LibraryDestination.CustomPlaylist -> {
@@ -516,10 +539,13 @@ fun QingYinApp(
                 NowPlayingSheet(
                     playerState = playerState,
                     lyricsState = lyricsState,
+                    showLyricsTranslation = showLyricsTranslation,
                     equalizerState = equalizerState,
                     equalizerPresets = playerViewModel.equalizerPresets,
                     isFavorite = currentTrack.id in favoriteIds || currentTrack.isFavorite,
                     isCached = currentTrack.id in cachedIds || currentTrack.isCachedOffline,
+                    cachedIds = cachedIds,
+                    cacheStorageStats = cacheStorageStats,
                     downloadProgress = downloadProgress[currentTrack.id],
                     onCollapse = { playerViewModel.collapsePlayer() },
                     onTogglePlayPause = { playerViewModel.playbackManager.togglePlayPause() },
@@ -530,6 +556,13 @@ fun QingYinApp(
                     onCycleRepeat = { playerViewModel.playbackManager.cycleRepeatMode() },
                     onToggleFavorite = { playerViewModel.toggleFavorite(it) },
                     onCacheOrRemoveOffline = handleCacheToggle,
+                    onClearSingleCache = { playerViewModel.removeOfflineCache(it) },
+                    onClearBatchCache = { playerViewModel.removeOfflineCaches(it) },
+                    onOpenCacheManager = {
+                        playerViewModel.collapsePlayer()
+                        currentTab = MainTab.LIBRARY
+                        libraryDestination = LibraryDestination.BuiltIn(BuiltInCollectionType.OFFLINE_CACHE)
+                    },
                     onAddToPlaylist = { track -> playlistPickerTargetTrack = track },
                     onPlayQueueIndex = { playerViewModel.playbackManager.playAtQueueIndex(it) },
                     onMoveQueueItem = { from, to -> playerViewModel.playbackManager.moveQueueItem(from, to) },
@@ -538,6 +571,7 @@ fun QingYinApp(
                         playerViewModel.playbackManager.clearQueue()
                         playerViewModel.collapsePlayer()
                     },
+                    onToggleLyricsTranslation = { playerViewModel.toggleLyricsTranslation() },
                     onRefreshLyrics = { playerViewModel.fetchLyrics(it, forceRefresh = true) },
                     onImportLocalLrc = { track, uri -> playerViewModel.importLocalLrc(track, uri) },
                     onToggleEq = { playerViewModel.setEqualizerEnabled(it) },
@@ -640,7 +674,7 @@ fun QingYinApp(
             },
             onEnableChineseOnly = { discoverSearchViewModel.enableChineseSourcesOnly() },
             onEnableAllSources = { discoverSearchViewModel.enableAllSources() },
-            onSelectBitrate = { discoverSearchViewModel.setPreferredBitrate(it) },
+            onSelectAudioQuality = { discoverSearchViewModel.setAudioQuality(it) },
             onRunHealthCheck = { forceReprobe ->
                 discoverSearchViewModel.runSourceHealthCheck(
                     forceReprobeProxies = forceReprobe,

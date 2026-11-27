@@ -45,35 +45,40 @@ class AppContainer(application: Application) {
     private val neteaseProxyProvider = OpenProxyMusicSourceProvider(
         sourceType = MusicSourceType.NETEASE_PROXY,
         okHttpClient = okHttpClient,
-        configManager = sourceConfigManager
+        configManager = sourceConfigManager,
+        proxyAutoProber = proxyAutoProber
     )
     private val qqProxyProvider = OpenProxyMusicSourceProvider(
         sourceType = MusicSourceType.QQ_PROXY,
         okHttpClient = okHttpClient,
-        configManager = sourceConfigManager
+        configManager = sourceConfigManager,
+        proxyAutoProber = proxyAutoProber
     )
     private val kuwoProxyProvider = OpenProxyMusicSourceProvider(
         sourceType = MusicSourceType.KUWO_PROXY,
         okHttpClient = okHttpClient,
-        configManager = sourceConfigManager
+        configManager = sourceConfigManager,
+        proxyAutoProber = proxyAutoProber
     )
     private val miguProxyProvider = OpenProxyMusicSourceProvider(
         sourceType = MusicSourceType.MIGU_PROXY,
         okHttpClient = okHttpClient,
-        configManager = sourceConfigManager
+        configManager = sourceConfigManager,
+        proxyAutoProber = proxyAutoProber
     )
     private val kugouProxyProvider = OpenProxyMusicSourceProvider(
         sourceType = MusicSourceType.KUGOU_PROXY,
         okHttpClient = okHttpClient,
-        configManager = sourceConfigManager
+        configManager = sourceConfigManager,
+        proxyAutoProber = proxyAutoProber
     )
     private val chineseCatalogProvider = ChineseCatalogSourceProvider(okHttpClient)
     private val chineseRadioProvider = ChineseRadioSourceProvider(okHttpClient)
-    private val chineseArchiveProvider = ChineseArchiveSourceProvider(okHttpClient)
+    private val chineseArchiveProvider = ChineseArchiveSourceProvider(okHttpClient, sourceConfigManager)
     private val audiusProvider = AudiusSourceProvider(okHttpClient)
-    private val archiveProvider = InternetArchiveSourceProvider(okHttpClient)
+    private val archiveProvider = InternetArchiveSourceProvider(okHttpClient, sourceConfigManager)
     private val radioProvider = RadioBrowserSourceProvider(okHttpClient)
-    private val subsonicProvider = OpenSubsonicSourceProvider(okHttpClient, musicDao)
+    private val subsonicProvider = OpenSubsonicSourceProvider(okHttpClient, musicDao, sourceConfigManager)
     private val lrcLibClient = LrcLibClient(okHttpClient)
 
     private val sourceHealthChecker = SourceHealthChecker(

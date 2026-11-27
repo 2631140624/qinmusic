@@ -119,6 +119,38 @@ enum class MusicSourceType(
         isChineseSource = true
     );
 
+    val supportedAudioQualities: List<AudioQuality>
+        get() = when (this) {
+            NETEASE_PROXY,
+            QQ_PROXY,
+            KUWO_PROXY,
+            MIGU_PROXY,
+            KUGOU_PROXY,
+            CHINESE_ARCHIVE,
+            INTERNET_ARCHIVE,
+            OPENSUBSONIC -> listOf(AudioQuality.STANDARD, AudioQuality.HIGH, AudioQuality.LOSSLESS)
+            else -> emptyList()
+        }
+
+    val supportsQualitySwitching: Boolean
+        get() = supportedAudioQualities.isNotEmpty()
+
+    val qualityCapabilitySummary: String
+        get() = when (this) {
+            NETEASE_PROXY, QQ_PROXY, KUWO_PROXY, MIGU_PROXY, KUGOU_PROXY ->
+                "支持标准 / 高音质 / 无损按需解析（曲目无无损时自动平滑降级）"
+            CHINESE_ARCHIVE, INTERNET_ARCHIVE ->
+                "支持优先选择无损 FLAC 原档或高音质 / 标准 MP3 流媒体"
+            OPENSUBSONIC ->
+                "支持服务端转码（128k / 320k）或无损原盘直出（raw）"
+            CHINESE_RADIO, RADIO_BROWSER ->
+                "电台直播流由电台服务器固定码率推送，不支持手动切换"
+            CHINESE_CATALOG, AUDIUS ->
+                "当前接口采用平台固定码率流媒体，设置将在支持切换的音源中自动生效"
+            LOCAL ->
+                "本地文件始终以原始音频质量播放"
+        }
+
     companion object {
         fun fromId(id: String): MusicSourceType =
             entries.firstOrNull { it.id == id } ?: NETEASE_PROXY
@@ -140,6 +172,48 @@ enum class MusicSourceType(
 
         val chineseOnlineSources: List<MusicSourceType> =
             onlineSources.filter { it.isChineseSource && it != OPENSUBSONIC }
+    }
+}
+
+enum class AudioQuality(
+    val bitrateKbps: Int,
+    val displayName: String,
+    val shortLabel: String,
+    val badgeLabel: String,
+    val specSummary: String,
+    val detailDescription: String
+) {
+    STANDARD(
+        bitrateKbps = 128,
+        displayName = "标准音质",
+        shortLabel = "标准",
+        badgeLabel = "128K",
+        specSummary = "128 kbps · 省流量低延迟",
+        detailDescription = "适合移动网络与快速起播，流畅不卡顿"
+    ),
+    HIGH(
+        bitrateKbps = 320,
+        displayName = "高音质",
+        shortLabel = "高音质",
+        badgeLabel = "HQ",
+        specSummary = "320 kbps · 极高码率",
+        detailDescription = "接近 CD 听感的高清流媒体，细节更丰满"
+    ),
+    LOSSLESS(
+        bitrateKbps = 999,
+        displayName = "无损音质",
+        shortLabel = "无损",
+        badgeLabel = "FLAC",
+        specSummary = "FLAC / Hi-Res · 原生无损",
+        detailDescription = "优先请求无损流媒体，接口或曲目不支持时自动降级至高音质"
+    );
+
+    companion object {
+        fun fromBitrate(bitrateKbps: Int): AudioQuality = when {
+            bitrateKbps >= 740 -> LOSSLESS
+            bitrateKbps >= 256 -> HIGH
+            else -> STANDARD
+        }
     }
 }
 
@@ -368,5 +442,6 @@ data class ParsedLyrics(
     val lines: List<LyricLine> = emptyList(),
     val isSynced: Boolean = false,
     val isInstrumental: Boolean = false,
-    val sourceLabel: String = ""
+    val sourceLabel: String = "",
+    val hasTranslation: Boolean = lines.any { !it.translation.isNullOrBlank() }
 )

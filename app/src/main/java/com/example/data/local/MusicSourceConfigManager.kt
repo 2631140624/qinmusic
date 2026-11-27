@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.AudioQuality
 import com.example.data.model.MusicSourceType
 import com.example.data.model.OpenProxyProtocol
 import com.example.data.model.ProxyPlatform
@@ -55,6 +56,9 @@ data class ChineseProxySettings(
     val qqAccount: ProxyAccountInfo = ProxyAccountInfo(),
     val kugouAccount: ProxyAccountInfo = ProxyAccountInfo()
 ) {
+    val audioQuality: AudioQuality
+        get() = AudioQuality.fromBitrate(preferredBitrate)
+
     fun accountFor(platform: ProxyPlatform): ProxyAccountInfo = when (platform) {
         ProxyPlatform.NETEASE -> neteaseAccount
         ProxyPlatform.QQ -> qqAccount
@@ -443,6 +447,10 @@ class MusicSourceConfigManager(private val context: Context) {
         context.sourceConfigDataStore.edit { prefs ->
             prefs[Keys.PREFERRED_BITRATE] = bitrate
         }
+    }
+
+    suspend fun setAudioQuality(quality: AudioQuality) {
+        setPreferredBitrate(quality.bitrateKbps)
     }
 
     suspend fun resetDefaults() {

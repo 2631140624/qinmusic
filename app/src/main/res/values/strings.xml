@@ -50,6 +50,24 @@
     <string name="lyrics_loading">正在从 LRCLIB 匹配同步歌词…</string>
     <string name="lyrics_empty">暂无同步歌词，支持点击右下角刷新或导入本地 LRC 歌词</string>
     <string name="lyrics_instrumental">纯音乐，请静心欣赏</string>
+    <string name="lyrics_show_translation">显示翻译</string>
+    <string name="lyrics_bilingual_badge">双语</string>
+    <string name="lyrics_no_translation_available">暂无译文</string>
+    <string name="buffer_offline_ready_local">本地音频 · 离线就绪</string>
+    <string name="buffer_offline_ready_cached">已离线缓存 · 可无网播放</string>
+    <string name="buffer_offline_ready_full">全曲已缓冲 · 离线就绪</string>
+    <string name="buffer_downloading_offline">离线缓存中</string>
+    <string name="buffer_streaming_buffering">正在缓冲音频</string>
+    <string name="buffer_streaming_partial">已缓冲片段</string>
+    <string name="buffer_streaming_idle">等待缓冲音频</string>
+    <string name="buffer_live_stream">电台直播流 · 实时缓冲</string>
+    <string name="cache_manager_title">离线缓存管理</string>
+    <string name="cache_dashboard_used_label">已占用离线缓存空间</string>
+    <string name="cache_action_batch_manage">批量清理</string>
+    <string name="cache_action_clear_all">清空全部缓存</string>
+    <string name="cache_action_clear_single">清除缓存</string>
+    <string name="cache_empty_title">暂无离线缓存文件</string>
+    <string name="cache_empty_subtitle">在曲目列表或播放页点击缓存按钮，即可将音频保存至本机以便离线畅听</string>
 
     <!-- Accessibility -->
     <string name="cd_play">播放</string>
@@ -64,4 +82,14 @@
     <string name="cd_collapse">收起播放页</string>
     <string name="cd_artwork">专辑封面</string>
     <string name="cd_drag_handle">长按拖拽排序</string>
+    <string name="cd_toggle_lyrics_translation">切换显示歌词翻译</string>
+
+    <!-- Home Screen Music Widget -->
+    <string name="widget_music_label">清音 · 音乐播放</string>
+    <string name="widget_music_description">Apple Music 极简风主屏幕播放小组件，显示封面、当前进度与切歌控制</string>
+    <string name="widget_empty_title">轻触开启纯粹聆听</string>
+    <string name="widget_empty_artist">清音 · 多开源音源播放器</string>
+    <string name="widget_status_playing">正在播放</string>
+    <string name="widget_status_paused">已暂停</string>
+    <string name="widget_status_idle">清音音乐</string>
 </resources>

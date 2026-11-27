@@ -62,6 +62,15 @@ interface MusicDao {
     @Query("UPDATE tracks SET cachedFilePath = :cachedPath, inLibrary = CASE WHEN :cachedPath IS NOT NULL THEN 1 ELSE inLibrary END WHERE id = :trackId")
     suspend fun setCachedFilePath(trackId: String, cachedPath: String?)
 
+    @Query("SELECT * FROM tracks WHERE cachedFilePath IS NOT NULL AND cachedFilePath != '' ORDER BY addedAt DESC")
+    suspend fun getCachedTracksOnce(): List<TrackEntity>
+
+    @Query("UPDATE tracks SET cachedFilePath = NULL WHERE id IN (:trackIds)")
+    suspend fun clearCachedFilePaths(trackIds: List<String>)
+
+    @Query("UPDATE tracks SET cachedFilePath = NULL WHERE cachedFilePath IS NOT NULL")
+    suspend fun clearAllCachedFilePaths()
+
     @Query("UPDATE tracks SET lyricsText = :lyrics WHERE id = :trackId")
     suspend fun updateLyrics(trackId: String, lyrics: String?)
 

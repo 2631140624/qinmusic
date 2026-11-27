@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.CacheStorageStats
+import com.example.data.local.formatStorageSize
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistWithCount
 import com.example.data.model.TrackEntity
@@ -59,11 +61,21 @@ class LibraryViewModel(
         initialValue = emptyList()
     )
 
+    val cacheStorageStats: StateFlow<CacheStorageStats> = repository.cacheStorageStats
+
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val message: SharedFlow<String> = _message.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.cachedTracks.collect {
+                repository.refreshCacheStorageStats()
+            }
+        }
+    }
 
     fun observePlaylist(playlistId: Long): Flow<PlaylistEntity?> = repository.observePlaylist(playlistId)
     fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>> = repository.observePlaylistTracks(playlistId)
@@ -156,12 +168,9 @@ class LibraryViewModel(
     }
 
     fun getTotalOfflineCacheSizeLabel(): String {
-        val bytes = repository.getTotalOfflineCacheBytes()
-        return when {
-            bytes < 1024L -> "0 B"
-            bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
-            else -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
-        }
+        val bytes = cacheStorageStats.value.totalCacheBytes
+            .takeIf { it > 0L } ?: repository.getTotalOfflineCacheBytes()
+        return formatStorageSize(bytes)
     }
 
     class Factory(

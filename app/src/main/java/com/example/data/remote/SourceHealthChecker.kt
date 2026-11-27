@@ -83,8 +83,9 @@ class SourceHealthChecker(
 
     private val radioMirrors = listOf(
         "https://de1.api.radio-browser.info" to "DE1 镜像",
-        "https://at1.api.radio-browser.info" to "AT1 镜像",
-        "https://nl1.api.radio-browser.info" to "NL1 镜像"
+        "https://de2.api.radio-browser.info" to "DE2 镜像",
+        "https://fi1.api.radio-browser.info" to "FI1 镜像",
+        "https://at1.api.radio-browser.info" to "AT1 镜像"
     )
 
     /**
@@ -454,7 +455,7 @@ class SourceHealthChecker(
         return runCatching {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "QingYinPlayer/1.0")
+                .header("User-Agent", ProxyAutoProber.BROWSER_USER_AGENT)
                 .header("Accept", "application/json, text/plain, */*")
                 .build()
             healthClient.newCall(req).execute().use { resp ->

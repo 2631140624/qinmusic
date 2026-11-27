@@ -20,7 +20,8 @@ data class PlayerPreferences(
     val eqPresetIndex: Int = 0,
     val eqCustomBands: List<Int> = listOf(0, 0, 0, 0, 0),
     val repeatMode: Int = 0,
-    val shuffleEnabled: Boolean = false
+    val shuffleEnabled: Boolean = false,
+    val showLyricsTranslation: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -31,6 +32,7 @@ class PreferencesRepository(private val context: Context) {
         val EQ_CUSTOM_BANDS = stringPreferencesKey("eq_custom_bands")
         val REPEAT_MODE = intPreferencesKey("repeat_mode")
         val SHUFFLE_ENABLED = booleanPreferencesKey("shuffle_enabled")
+        val SHOW_LYRICS_TRANSLATION = booleanPreferencesKey("show_lyrics_translation")
     }
 
     val preferencesFlow: Flow<PlayerPreferences> = context.dataStore.data.map { prefs ->
@@ -45,7 +47,8 @@ class PreferencesRepository(private val context: Context) {
             eqPresetIndex = prefs[Keys.EQ_PRESET_INDEX] ?: 0,
             eqCustomBands = bands,
             repeatMode = prefs[Keys.REPEAT_MODE] ?: 0,
-            shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false
+            shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
+            showLyricsTranslation = prefs[Keys.SHOW_LYRICS_TRANSLATION] ?: true
         )
     }
 
@@ -67,5 +70,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setShuffleEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SHUFFLE_ENABLED] = enabled }
+    }
+
+    suspend fun setShowLyricsTranslation(show: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_LYRICS_TRANSLATION] = show }
     }
 }
