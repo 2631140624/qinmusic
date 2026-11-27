@@ -26,7 +26,10 @@ class OfflineCacheManager(
     private val _downloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
     val downloadProgress: StateFlow<Map<String, Float>> = _downloadProgress.asStateFlow()
 
-    suspend fun cacheTrackOffline(track: TrackEntity): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun cacheTrackOffline(
+        track: TrackEntity,
+        resolvedStreamUrl: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
         if (track.isLiveStream) {
             return@withContext Result.failure(IllegalArgumentException("直播电台不支持离线缓存"))
         }
@@ -37,10 +40,15 @@ class OfflineCacheManager(
             return@withContext Result.failure(IllegalStateException("正在缓存中"))
         }
 
+        val targetUrl = resolvedStreamUrl?.takeIf { it.startsWith("http") } ?: track.streamUrl
+        if (!targetUrl.startsWith("http")) {
+            return@withContext Result.failure(IllegalStateException("无法解析该曲目的下载直链，请检查音源设置"))
+        }
+
         _downloadProgress.update { it + (track.id to 0.02f) }
         try {
             val request = Request.Builder()
-                .url(track.streamUrl)
+                .url(targetUrl)
                 .header("User-Agent", "QingYinPlayer/1.0")
                 .build()
 

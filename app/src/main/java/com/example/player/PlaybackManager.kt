@@ -124,7 +124,14 @@ class PlaybackManager(
                 )
             }
             _playerState.value.queue.getOrNull(newIndex)?.let { track ->
-                scope.launch { repository.recordPlay(track) }
+                scope.launch {
+                    repository.recordPlay(track)
+                    if (track.playableUri.startsWith("qingyin-proxy://")) {
+                        resolveAndHotSwapAt(newIndex)
+                    }
+                    // Pre-resolve the next track in background for gapless playback
+                    preResolveIndexIfProxy(newIndex + 1)
+                }
             }
         }
 
@@ -190,21 +197,23 @@ class PlaybackManager(
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
 
         scope.launch {
-            val resolvedTracks = tracks.map { track ->
-                val stored = repository.getStoredTrack(track.id)
-                if (stored != null && !stored.cachedFilePath.isNullOrBlank()) {
-                    track.copy(
-                        cachedFilePath = stored.cachedFilePath,
-                        isFavorite = stored.isFavorite,
-                        lyricsText = stored.lyricsText ?: track.lyricsText
-                    )
-                } else if (stored != null) {
-                    track.copy(
-                        isFavorite = stored.isFavorite,
-                        lyricsText = stored.lyricsText ?: track.lyricsText
-                    )
+            _playerState.update { it.copy(isBuffering = true, playbackError = null) }
+            val resolvedTracks = tracks.mapIndexed { idx, track ->
+                val merged = mergeStoredFlags(track)
+                if (idx == safeIndex && merged.playableUri.startsWith("qingyin-proxy://")) {
+                    val freshUrl = repository.resolvePlayableUrl(merged)
+                    if (freshUrl.isNullOrBlank()) {
+                        _playerState.update {
+                            it.copy(
+                                isBuffering = false,
+                                playbackError = "无法解析「${merged.title}」的播放直链，请在音源设置中切换代理或检查网络"
+                            )
+                        }
+                        return@launch
+                    }
+                    merged.copy(streamUrl = freshUrl)
                 } else {
-                    track
+                    merged
                 }
             }
 
@@ -226,7 +235,10 @@ class PlaybackManager(
                     controller.setMediaItems(items, safeIndex, 0L)
                     controller.prepare()
                     controller.play()
-                    scope.launch { repository.recordPlay(resolvedTracks[safeIndex]) }
+                    scope.launch {
+                        repository.recordPlay(resolvedTracks[safeIndex])
+                        preResolveIndexIfProxy(safeIndex + 1)
+                    }
                 }
             }
 
@@ -272,10 +284,24 @@ class PlaybackManager(
 
     fun playAtQueueIndex(index: Int) {
         val controller = mediaController ?: return
-        if (index !in _playerState.value.queue.indices) return
-        controller.seekTo(index, 0L)
-        controller.play()
-        _playerState.update { it.copy(currentIndex = index, playbackError = null) }
+        val track = _playerState.value.queue.getOrNull(index) ?: return
+        if (track.playableUri.startsWith("qingyin-proxy://")) {
+            scope.launch {
+                _playerState.update { it.copy(isBuffering = true, playbackError = null) }
+                val ok = resolveAndHotSwapAt(index)
+                if (ok) {
+                    controller.seekTo(index, 0L)
+                    controller.play()
+                    _playerState.update { it.copy(currentIndex = index, playbackError = null) }
+                    preResolveIndexIfProxy(index + 1)
+                }
+            }
+        } else {
+            controller.seekTo(index, 0L)
+            controller.play()
+            _playerState.update { it.copy(currentIndex = index, playbackError = null) }
+            scope.launch { preResolveIndexIfProxy(index + 1) }
+        }
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
@@ -468,13 +494,58 @@ class PlaybackManager(
         positionTickerJob = null
     }
 
-    private suspend fun resolveTrack(track: TrackEntity): TrackEntity {
+    private suspend fun mergeStoredFlags(track: TrackEntity): TrackEntity {
         val stored = repository.getStoredTrack(track.id) ?: return track
         return track.copy(
             cachedFilePath = stored.cachedFilePath,
             isFavorite = stored.isFavorite,
             lyricsText = stored.lyricsText ?: track.lyricsText
         )
+    }
+
+    private suspend fun resolveTrack(track: TrackEntity): TrackEntity {
+        val merged = mergeStoredFlags(track)
+        if (!merged.playableUri.startsWith("qingyin-proxy://")) return merged
+        val freshUrl = repository.resolvePlayableUrl(merged)
+        return if (!freshUrl.isNullOrBlank()) merged.copy(streamUrl = freshUrl) else merged
+    }
+
+    private suspend fun resolveAndHotSwapAt(index: Int): Boolean {
+        val controller = mediaController ?: return false
+        val track = _playerState.value.queue.getOrNull(index) ?: return false
+        if (!track.playableUri.startsWith("qingyin-proxy://")) return true
+        val freshUrl = repository.resolvePlayableUrl(track)
+        if (freshUrl.isNullOrBlank()) {
+            _playerState.update {
+                it.copy(
+                    isBuffering = false,
+                    playbackError = "无法解析「${track.title}」的播放直链，请在音源设置中切换代理"
+                )
+            }
+            return false
+        }
+        val updated = track.copy(streamUrl = freshUrl)
+        val mutable = _playerState.value.queue.toMutableList()
+        if (index in mutable.indices) {
+            mutable[index] = updated
+            controller.replaceMediaItem(index, updated.toMediaItem())
+            _playerState.update { it.copy(queue = mutable) }
+        }
+        return true
+    }
+
+    private suspend fun preResolveIndexIfProxy(index: Int) {
+        val track = _playerState.value.queue.getOrNull(index) ?: return
+        if (!track.playableUri.startsWith("qingyin-proxy://")) return
+        val freshUrl = repository.resolvePlayableUrl(track) ?: return
+        val updated = track.copy(streamUrl = freshUrl)
+        val controller = mediaController ?: return
+        val mutable = _playerState.value.queue.toMutableList()
+        if (index in mutable.indices && mutable[index].id == track.id) {
+            mutable[index] = updated
+            controller.replaceMediaItem(index, updated.toMediaItem())
+            _playerState.update { it.copy(queue = mutable) }
+        }
     }
 
     private fun TrackEntity.toMediaItem(): MediaItem {

@@ -3,15 +3,20 @@ package com.example
 import android.app.Application
 import com.example.data.local.AppDatabase
 import com.example.data.local.LocalAudioImporter
+import com.example.data.local.MusicSourceConfigManager
 import com.example.data.local.OfflineCacheManager
 import com.example.data.local.PreferencesRepository
+import com.example.data.model.MusicSourceType
 import com.example.data.remote.AudiusSourceProvider
 import com.example.data.remote.ChineseArchiveSourceProvider
 import com.example.data.remote.ChineseCatalogSourceProvider
 import com.example.data.remote.ChineseRadioSourceProvider
 import com.example.data.remote.InternetArchiveSourceProvider
 import com.example.data.remote.LrcLibClient
+import com.example.data.remote.OpenProxyMusicSourceProvider
 import com.example.data.remote.OpenSubsonicSourceProvider
+import com.example.data.remote.ProxyAuthClient
+import com.example.data.remote.ProxyAutoProber
 import com.example.data.remote.RadioBrowserSourceProvider
 import com.example.data.repository.MusicRepository
 import com.example.player.EqualizerController
@@ -30,9 +35,27 @@ class AppContainer(application: Application) {
     private val database: AppDatabase = AppDatabase.getInstance(application)
     private val musicDao = database.musicDao()
     private val preferencesRepository = PreferencesRepository(application)
+    val sourceConfigManager = MusicSourceConfigManager(application)
+    private val proxyAuthClient = ProxyAuthClient(okHttpClient)
+    private val proxyAutoProber = ProxyAutoProber(okHttpClient)
     private val localAudioImporter = LocalAudioImporter(application)
     private val offlineCacheManager = OfflineCacheManager(application, okHttpClient, musicDao)
 
+    private val neteaseProxyProvider = OpenProxyMusicSourceProvider(
+        sourceType = MusicSourceType.NETEASE_PROXY,
+        okHttpClient = okHttpClient,
+        configManager = sourceConfigManager
+    )
+    private val qqProxyProvider = OpenProxyMusicSourceProvider(
+        sourceType = MusicSourceType.QQ_PROXY,
+        okHttpClient = okHttpClient,
+        configManager = sourceConfigManager
+    )
+    private val kugouProxyProvider = OpenProxyMusicSourceProvider(
+        sourceType = MusicSourceType.KUGOU_PROXY,
+        okHttpClient = okHttpClient,
+        configManager = sourceConfigManager
+    )
     private val chineseCatalogProvider = ChineseCatalogSourceProvider(okHttpClient)
     private val chineseRadioProvider = ChineseRadioSourceProvider(okHttpClient)
     private val chineseArchiveProvider = ChineseArchiveSourceProvider(okHttpClient)
@@ -45,8 +68,14 @@ class AppContainer(application: Application) {
     val musicRepository: MusicRepository = MusicRepository(
         musicDao = musicDao,
         preferencesRepository = preferencesRepository,
+        sourceConfigManager = sourceConfigManager,
+        proxyAuthClient = proxyAuthClient,
+        proxyAutoProber = proxyAutoProber,
         localAudioImporter = localAudioImporter,
         offlineCacheManager = offlineCacheManager,
+        neteaseProxyProvider = neteaseProxyProvider,
+        qqProxyProvider = qqProxyProvider,
+        kugouProxyProvider = kugouProxyProvider,
         chineseCatalogProvider = chineseCatalogProvider,
         chineseRadioProvider = chineseRadioProvider,
         chineseArchiveProvider = chineseArchiveProvider,

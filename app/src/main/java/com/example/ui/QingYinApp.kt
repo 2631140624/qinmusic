@@ -59,7 +59,9 @@ import com.example.data.model.TrackEntity
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.PlaylistEditorDialog
 import com.example.ui.components.PlaylistPickerSheet
+import com.example.ui.components.ProxyLoginSheet
 import com.example.ui.components.ServerConfigSheet
+import com.example.ui.components.SourceSettingsSheet
 import com.example.ui.components.TrackOptionsBottomSheet
 import com.example.ui.screens.BuiltInCollectionType
 import com.example.ui.screens.CollectionDetailScreen
@@ -113,6 +115,12 @@ fun QingYinApp(
 
     val discoverState by discoverSearchViewModel.discoverState.collectAsStateWithLifecycle()
     val searchState by discoverSearchViewModel.searchState.collectAsStateWithLifecycle()
+    val sourceConfig by discoverSearchViewModel.sourceConfig.collectAsStateWithLifecycle()
+    val neteasePingStatus by discoverSearchViewModel.neteasePingStatus.collectAsStateWithLifecycle()
+    val qqPingStatus by discoverSearchViewModel.qqPingStatus.collectAsStateWithLifecycle()
+    val kugouPingStatus by discoverSearchViewModel.kugouPingStatus.collectAsStateWithLifecycle()
+    val proxyLoginState by discoverSearchViewModel.proxyLoginState.collectAsStateWithLifecycle()
+    val autoProbeState by discoverSearchViewModel.autoProbeState.collectAsStateWithLifecycle()
     val subsonicServers by discoverSearchViewModel.subsonicServers.collectAsStateWithLifecycle()
     val serverTestStatus by discoverSearchViewModel.serverTestStatus.collectAsStateWithLifecycle()
 
@@ -127,6 +135,8 @@ fun QingYinApp(
     var editingPlaylist by remember { mutableStateOf<PlaylistEntity?>(null) }
     var pendingTrackAfterPlaylistCreate by remember { mutableStateOf<TrackEntity?>(null) }
     var showServerConfigSheet by remember { mutableStateOf(false) }
+    var showSourceSettingsSheet by remember { mutableStateOf(false) }
+    var showProxyLoginSheet by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -332,6 +342,7 @@ fun QingYinApp(
                                             libraryDestination = LibraryDestination.CustomPlaylist(playlistId)
                                         },
                                         onNavigateDiscover = { currentTab = MainTab.DISCOVER },
+                                        onOpenSourceSettings = { showSourceSettingsSheet = true },
                                         onPlayTrackList = playTracksWithNotifCheck,
                                         onTrackMoreClick = { track ->
                                             optionsPlaylistContextId = null
@@ -426,6 +437,7 @@ fun QingYinApp(
                         MainTab.DISCOVER -> {
                             DiscoverScreen(
                                 state = discoverState,
+                                enabledSources = sourceConfig.enabledSources,
                                 currentTrackId = playerState.currentTrack?.id,
                                 isPlaying = playerState.isPlaying,
                                 cachedIds = cachedIds,
@@ -434,6 +446,7 @@ fun QingYinApp(
                                 onSelectSource = { discoverSearchViewModel.selectSource(it) },
                                 onSelectGenre = { discoverSearchViewModel.selectGenre(it) },
                                 onRefresh = { discoverSearchViewModel.refreshDiscover() },
+                                onOpenSourceSettings = { showSourceSettingsSheet = true },
                                 onOpenServerConfig = {
                                     discoverSearchViewModel.clearServerTestStatus()
                                     showServerConfigSheet = true
@@ -597,6 +610,77 @@ fun QingYinApp(
             },
             onActivateServer = { discoverSearchViewModel.activateSubsonicServer(it) },
             onDeleteServer = { discoverSearchViewModel.deleteSubsonicServer(it) }
+        )
+    }
+
+    // Source Configuration Manager Sheet (Quick Chinese Source Switch + MIT Proxy Config)
+    if (showSourceSettingsSheet) {
+        SourceSettingsSheet(
+            config = sourceConfig,
+            autoProbeState = autoProbeState,
+            neteasePingStatus = neteasePingStatus,
+            qqPingStatus = qqPingStatus,
+            kugouPingStatus = kugouPingStatus,
+            onDismiss = { showSourceSettingsSheet = false },
+            onSelectActiveSource = { source ->
+                discoverSearchViewModel.selectSource(source)
+                currentTab = MainTab.DISCOVER
+                showSourceSettingsSheet = false
+            },
+            onToggleSourceEnabled = { source, enabled ->
+                discoverSearchViewModel.toggleSourceEnabled(source, enabled)
+            },
+            onEnableChineseOnly = { discoverSearchViewModel.enableChineseSourcesOnly() },
+            onEnableAllSources = { discoverSearchViewModel.enableAllSources() },
+            onSelectBitrate = { discoverSearchViewModel.setPreferredBitrate(it) },
+            onRunAutoProbe = { forceAll -> discoverSearchViewModel.runProxyAutoProbe(forceAll = forceAll, showToast = true) },
+            onSaveNeteaseProxy = { protocol, url ->
+                discoverSearchViewModel.updateNeteaseProxy(protocol, url)
+            },
+            onPingNeteaseProxy = { protocol, url ->
+                discoverSearchViewModel.pingNeteaseProxy(protocol, url)
+            },
+            onSaveQqProxy = { protocol, url ->
+                discoverSearchViewModel.updateQqProxy(protocol, url)
+            },
+            onPingQqProxy = { protocol, url ->
+                discoverSearchViewModel.pingQqProxy(protocol, url)
+            },
+            onSaveKugouProxy = { protocol, url ->
+                discoverSearchViewModel.updateKugouProxy(protocol, url)
+            },
+            onPingKugouProxy = { protocol, url ->
+                discoverSearchViewModel.pingKugouProxy(protocol, url)
+            },
+            onOpenProxyLogin = { platform, draftUrl ->
+                showSourceSettingsSheet = false
+                discoverSearchViewModel.selectLoginPlatform(platform, initialBaseUrl = draftUrl)
+                showProxyLoginSheet = true
+            },
+            onOpenSubsonicConfig = {
+                showSourceSettingsSheet = false
+                discoverSearchViewModel.clearServerTestStatus()
+                showServerConfigSheet = true
+            },
+            onResetDefaults = { discoverSearchViewModel.resetSourceConfigDefaults() }
+        )
+    }
+
+    // Reverse-Proxy Account Login Sheet (QR Scan / App Launch / Cookie Sync)
+    if (showProxyLoginSheet) {
+        ProxyLoginSheet(
+            config = sourceConfig,
+            loginState = proxyLoginState,
+            onDismiss = { showProxyLoginSheet = false },
+            onSelectPlatform = { discoverSearchViewModel.selectLoginPlatform(it) },
+            onStartQrLogin = { platform, baseUrl ->
+                discoverSearchViewModel.startQrLogin(platform, baseUrl)
+            },
+            onStopQrLogin = { discoverSearchViewModel.stopQrLogin() },
+            onSaveManualCookie = { platform, baseUrl, cookie ->
+                discoverSearchViewModel.saveManualCookie(platform, baseUrl, cookie)
+            },
+            onLogout = { discoverSearchViewModel.logoutProxyAccount(it) }
         )
     }
 }

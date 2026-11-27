@@ -25,11 +25,12 @@
     <string name="discover_title">发现音源</string>
     <string name="discover_hero_tag">多开源音源引擎</string>
     <string name="discover_hero_title">纯粹聆听，自由切换</string>
-    <string name="discover_hero_subtitle">聚合 Audius、Internet Archive、开源电台与自建 Navidrome</string>
+    <string name="discover_hero_subtitle">聚合网易云 / 酷狗开源代理、华语电台、民乐档案与自建 Navidrome</string>
     <string name="discover_featured">精选推荐</string>
     <string name="discover_trending">热门曲目</string>
     <string name="discover_retry">重新加载</string>
     <string name="action_manage_servers">自建音源</string>
+    <string name="action_source_settings">音源设置</string>
 
     <!-- Search -->
     <string name="search_title">搜索</string>

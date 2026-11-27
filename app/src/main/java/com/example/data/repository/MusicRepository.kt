@@ -3,14 +3,18 @@ package com.example.data.repository
 import android.net.Uri
 import com.example.data.local.LocalAudioImporter
 import com.example.data.local.MusicDao
+import com.example.data.local.MusicSourceConfigManager
 import com.example.data.local.OfflineCacheManager
 import com.example.data.local.PlayerPreferences
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.SourceManagerConfig
 import com.example.data.model.MusicSourceType
+import com.example.data.model.OpenProxyProtocol
 import com.example.data.model.ParsedLyrics
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistTrackCrossRef
 import com.example.data.model.PlaylistWithCount
+import com.example.data.model.ProxyPlatform
 import com.example.data.model.SubsonicServerEntity
 import com.example.data.model.TrackEntity
 import com.example.data.remote.AudiusSourceProvider
@@ -21,7 +25,11 @@ import com.example.data.remote.InternetArchiveSourceProvider
 import com.example.data.remote.LrcLibClient
 import com.example.data.remote.LrcParser
 import com.example.data.remote.MusicSourceProvider
+import com.example.data.remote.OpenProxyMusicSourceProvider
 import com.example.data.remote.OpenSubsonicSourceProvider
+import com.example.data.remote.ProxyAuthClient
+import com.example.data.remote.ProxyAutoProber
+import com.example.data.remote.ProxyProbeSuccess
 import com.example.data.remote.RadioBrowserSourceProvider
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -33,8 +41,14 @@ import kotlinx.coroutines.flow.map
 class MusicRepository(
     private val musicDao: MusicDao,
     private val preferencesRepository: PreferencesRepository,
+    val sourceConfigManager: MusicSourceConfigManager,
+    val proxyAuthClient: ProxyAuthClient,
+    private val proxyAutoProber: ProxyAutoProber,
     private val localAudioImporter: LocalAudioImporter,
     private val offlineCacheManager: OfflineCacheManager,
+    private val neteaseProxyProvider: OpenProxyMusicSourceProvider,
+    private val qqProxyProvider: OpenProxyMusicSourceProvider,
+    private val kugouProxyProvider: OpenProxyMusicSourceProvider,
     private val chineseCatalogProvider: ChineseCatalogSourceProvider,
     private val chineseRadioProvider: ChineseRadioSourceProvider,
     private val chineseArchiveProvider: ChineseArchiveSourceProvider,
@@ -45,6 +59,9 @@ class MusicRepository(
     private val lrcLibClient: LrcLibClient
 ) {
     private val providers: Map<MusicSourceType, MusicSourceProvider> = mapOf(
+        MusicSourceType.NETEASE_PROXY to neteaseProxyProvider,
+        MusicSourceType.QQ_PROXY to qqProxyProvider,
+        MusicSourceType.KUGOU_PROXY to kugouProxyProvider,
         MusicSourceType.CHINESE_CATALOG to chineseCatalogProvider,
         MusicSourceType.CHINESE_RADIO to chineseRadioProvider,
         MusicSourceType.CHINESE_ARCHIVE to chineseArchiveProvider,
@@ -54,8 +71,9 @@ class MusicRepository(
         MusicSourceType.OPENSUBSONIC to subsonicProvider
     )
 
-    // Reactive Library Flows
+    // Reactive Library & Config Flows
     val preferencesFlow: Flow<PlayerPreferences> = preferencesRepository.preferencesFlow
+    val sourceConfigFlow: Flow<SourceManagerConfig> = sourceConfigManager.configFlow
     val libraryTracks: Flow<List<TrackEntity>> = musicDao.observeLibraryTracks()
     val localTracks: Flow<List<TrackEntity>> = musicDao.observeLocalTracks()
     val cachedTracks: Flow<List<TrackEntity>> = musicDao.observeCachedTracks()
@@ -72,8 +90,58 @@ class MusicRepository(
 
     suspend fun getStoredTrack(trackId: String): TrackEntity? = musicDao.getTrackById(trackId)
 
-    // --- Source Preferences & Discovery ---
-    suspend fun setActiveSource(source: MusicSourceType) = preferencesRepository.setActiveSource(source)
+    // --- Source Config & Discovery ---
+    suspend fun setActiveSource(source: MusicSourceType) {
+        sourceConfigManager.setActiveSource(source)
+        preferencesRepository.setActiveSource(source)
+    }
+
+    suspend fun pingProxyEndpoint(
+        sourceType: MusicSourceType,
+        protocol: OpenProxyProtocol,
+        baseUrl: String
+    ): Result<Pair<Long, String>> {
+        val provider = proxyProviderFor(sourceType)
+        return provider.pingProxyEndpoint(protocol, baseUrl)
+    }
+
+    private fun proxyProviderFor(sourceType: MusicSourceType): OpenProxyMusicSourceProvider = when (sourceType) {
+        MusicSourceType.QQ_PROXY -> qqProxyProvider
+        MusicSourceType.KUGOU_PROXY -> kugouProxyProvider
+        else -> neteaseProxyProvider
+    }
+
+    /**
+     * Probes candidate reverse-proxy endpoints for platforms that the user has NOT manually saved
+     * (or all platforms when [forceAll] is true), selecting the genuinely working lowest-ms node.
+     * Returns the map of platforms that were updated with their winning probe results.
+     */
+    suspend fun autoProbeProxies(forceAll: Boolean = false): Map<ProxyPlatform, ProxyProbeSuccess> = coroutineScope {
+        val currentSettings = sourceConfigManager.currentConfig().proxySettings
+        val targets = ProxyPlatform.entries.filter { platform ->
+            forceAll || !currentSettings.isUserConfigured(platform)
+        }
+        if (targets.isEmpty()) return@coroutineScope emptyMap()
+
+        val winners = targets.map { platform ->
+            async {
+                val best = proxyAutoProber.findFastestWorkingNode(platform)
+                if (best != null) {
+                    val applied = sourceConfigManager.applyAutoSelectedProxy(
+                        platform = platform,
+                        protocol = best.protocol,
+                        baseUrl = best.baseUrl,
+                        latencyMs = best.latencyMs,
+                        forceOverride = forceAll
+                    )
+                    if (applied) platform to best else null
+                } else {
+                    null
+                }
+            }
+        }.awaitAll().filterNotNull().toMap()
+        winners
+    }
 
     fun getGenresForSource(source: MusicSourceType): List<String> =
         providers[source]?.getGenres().orEmpty()
@@ -96,26 +164,55 @@ class MusicRepository(
     suspend fun searchAllSources(query: String): List<TrackEntity> = coroutineScope {
         val clean = query.trim()
         if (clean.isBlank()) return@coroutineScope emptyList()
-        val localDeferred = async { musicDao.searchLocalLibrary(clean) }
-        val cnCatalogDeferred = async { chineseCatalogProvider.search(clean).getOrDefault(emptyList()).take(14) }
-        val cnRadioDeferred = async { chineseRadioProvider.search(clean).getOrDefault(emptyList()).take(6) }
-        val cnArchiveDeferred = async { chineseArchiveProvider.search(clean).getOrDefault(emptyList()).take(6) }
-        val audiusDeferred = async { audiusProvider.search(clean).getOrDefault(emptyList()).take(8) }
-        val archiveDeferred = async { archiveProvider.search(clean).getOrDefault(emptyList()).take(6) }
-        val radioDeferred = async { radioProvider.search(clean).getOrDefault(emptyList()).take(6) }
-        val subsonicDeferred = async { subsonicProvider.search(clean).getOrDefault(emptyList()).take(8) }
+        val enabled = sourceConfigManager.currentConfig().enabledSources.toSet()
+        val tasks = mutableListOf(async { musicDao.searchLocalLibrary(clean) })
 
-        val combined = listOf(
-            localDeferred,
-            cnCatalogDeferred,
-            cnRadioDeferred,
-            cnArchiveDeferred,
-            audiusDeferred,
-            archiveDeferred,
-            radioDeferred,
-            subsonicDeferred
-        ).awaitAll().flatten()
-        enrichWithLocalFlags(combined)
+        if (MusicSourceType.NETEASE_PROXY in enabled) {
+            tasks += async { neteaseProxyProvider.search(clean).getOrDefault(emptyList()).take(10) }
+        }
+        if (MusicSourceType.QQ_PROXY in enabled) {
+            tasks += async { qqProxyProvider.search(clean).getOrDefault(emptyList()).take(10) }
+        }
+        if (MusicSourceType.KUGOU_PROXY in enabled) {
+            tasks += async { kugouProxyProvider.search(clean).getOrDefault(emptyList()).take(10) }
+        }
+        if (MusicSourceType.CHINESE_CATALOG in enabled) {
+            tasks += async { chineseCatalogProvider.search(clean).getOrDefault(emptyList()).take(10) }
+        }
+        if (MusicSourceType.CHINESE_RADIO in enabled) {
+            tasks += async { chineseRadioProvider.search(clean).getOrDefault(emptyList()).take(5) }
+        }
+        if (MusicSourceType.CHINESE_ARCHIVE in enabled) {
+            tasks += async { chineseArchiveProvider.search(clean).getOrDefault(emptyList()).take(5) }
+        }
+        if (MusicSourceType.AUDIUS in enabled) {
+            tasks += async { audiusProvider.search(clean).getOrDefault(emptyList()).take(6) }
+        }
+        if (MusicSourceType.INTERNET_ARCHIVE in enabled) {
+            tasks += async { archiveProvider.search(clean).getOrDefault(emptyList()).take(5) }
+        }
+        if (MusicSourceType.RADIO_BROWSER in enabled) {
+            tasks += async { radioProvider.search(clean).getOrDefault(emptyList()).take(5) }
+        }
+        if (MusicSourceType.OPENSUBSONIC in enabled) {
+            tasks += async { subsonicProvider.search(clean).getOrDefault(emptyList()).take(8) }
+        }
+
+        enrichWithLocalFlags(tasks.awaitAll().flatten())
+    }
+
+    /**
+     * Resolves lazy open-proxy URLs (`qingyin-proxy://...`) into fresh playable HTTP/HTTPS links.
+     */
+    suspend fun resolvePlayableUrl(track: TrackEntity): String? {
+        val stored = musicDao.getTrackById(track.id)
+        if (stored != null && !stored.cachedFilePath.isNullOrBlank()) {
+            return stored.cachedFilePath
+        }
+        if (!track.streamUrl.startsWith(OpenProxyMusicSourceProvider.PROXY_SCHEME)) {
+            return track.playableUri
+        }
+        return proxyProviderFor(track.source).resolvePlayableUrl(track)
     }
 
     private suspend fun enrichWithLocalFlags(tracks: List<TrackEntity>): List<TrackEntity> {
@@ -153,7 +250,14 @@ class MusicRepository(
 
     suspend fun persistCoverImage(uri: Uri): String? = localAudioImporter.persistPickedCoverImage(uri)
 
-    suspend fun cacheTrackOffline(track: TrackEntity): Result<String> = offlineCacheManager.cacheTrackOffline(track)
+    suspend fun cacheTrackOffline(track: TrackEntity): Result<String> {
+        val resolvedUrl = if (track.streamUrl.startsWith(OpenProxyMusicSourceProvider.PROXY_SCHEME)) {
+            resolvePlayableUrl(track)
+        } else {
+            track.streamUrl
+        }
+        return offlineCacheManager.cacheTrackOffline(track, resolvedStreamUrl = resolvedUrl)
+    }
 
     suspend fun removeOfflineCache(trackId: String) = offlineCacheManager.removeOfflineCache(trackId)
 
@@ -236,7 +340,7 @@ class MusicRepository(
         musicDao.reorderPlaylistTracks(playlistId, orderedTrackIds)
     }
 
-    // --- Lyrics ---
+    // --- Lyrics (Local Cache -> Open Proxy Native Bilingual Lyrics -> LRCLIB Fallback) ---
     suspend fun loadLyricsForTrack(track: TrackEntity, forceRefresh: Boolean = false): ParsedLyrics {
         if (!forceRefresh) {
             val stored = musicDao.getTrackById(track.id)?.lyricsText ?: track.lyricsText
@@ -245,26 +349,37 @@ class MusicRepository(
                 if (parsed.lines.isNotEmpty()) return parsed
             }
         }
+
+        // Try native open-proxy lyric endpoint first for NetEase / QQ / KuGou tracks
+        if (track.streamUrl.startsWith(OpenProxyMusicSourceProvider.PROXY_SCHEME)) {
+            val proxyMatch = proxyProviderFor(track.source).fetchProxyLyrics(track)
+            if (proxyMatch != null && proxyMatch.first.lines.isNotEmpty()) {
+                persistLyrics(track, proxyMatch.second)
+                return proxyMatch.first
+            }
+        }
+
+        // Fallback to LRCLIB open-source synced lyrics
         val (parsed, raw) = lrcLibClient.fetchLyrics(track)
         if (!raw.isNullOrBlank()) {
-            val existing = musicDao.getTrackById(track.id)
-            if (existing != null) {
-                musicDao.updateLyrics(track.id, raw)
-            } else {
-                musicDao.upsertTrack(track.copy(lyricsText = raw))
-            }
+            persistLyrics(track, raw)
         }
         return parsed
     }
 
-    suspend fun importLocalLrcForTrack(track: TrackEntity, lrcUri: Uri): ParsedLyrics {
-        val raw = localAudioImporter.readLyricsFile(lrcUri) ?: return ParsedLyrics()
+    private suspend fun persistLyrics(track: TrackEntity, raw: String?) {
+        if (raw.isNullOrBlank()) return
         val existing = musicDao.getTrackById(track.id)
         if (existing != null) {
             musicDao.updateLyrics(track.id, raw)
         } else {
             musicDao.upsertTrack(track.copy(lyricsText = raw))
         }
+    }
+
+    suspend fun importLocalLrcForTrack(track: TrackEntity, lrcUri: Uri): ParsedLyrics {
+        val raw = localAudioImporter.readLyricsFile(lrcUri) ?: return ParsedLyrics()
+        persistLyrics(track, raw)
         return LrcParser.parse(raw, sourceLabel = "手动导入 LRC")
     }
 

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +34,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +62,7 @@ import com.example.viewmodel.TrackFeedUiState
 @Composable
 fun DiscoverScreen(
     state: DiscoverUiState,
+    enabledSources: List<MusicSourceType>,
     currentTrackId: String?,
     isPlaying: Boolean,
     cachedIds: Set<String>,
@@ -68,6 +71,7 @@ fun DiscoverScreen(
     onSelectSource: (MusicSourceType) -> Unit,
     onSelectGenre: (String) -> Unit,
     onRefresh: () -> Unit,
+    onOpenSourceSettings: () -> Unit,
     onOpenServerConfig: () -> Unit,
     onPlayTracks: (List<TrackEntity>, Int) -> Unit,
     onTrackMoreClick: (TrackEntity) -> Unit,
@@ -97,24 +101,24 @@ fun DiscoverScreen(
                 )
 
                 Surface(
-                    onClick = onOpenServerConfig,
+                    onClick = onOpenSourceSettings,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.testTag("manage_servers_button")
+                    modifier = Modifier.testTag("source_settings_button")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Dns,
-                            contentDescription = stringResource(R.string.action_manage_servers),
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = stringResource(R.string.action_source_settings),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.action_manage_servers),
+                            text = stringResource(R.string.action_source_settings),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -125,12 +129,13 @@ fun DiscoverScreen(
 
         // Open-Source Multi-Source Switcher Strip
         item {
+            val visibleSources = enabledSources.ifEmpty { MusicSourceType.onlineSources }
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 14.dp)
             ) {
-                items(MusicSourceType.onlineSources, key = { it.id }) { source ->
+                items(visibleSources, key = { it.id }) { source ->
                     val selected = source == state.activeSource
                     Surface(
                         onClick = { onSelectSource(source) },
@@ -323,13 +328,25 @@ fun DiscoverScreen(
                                     Text("配置 Navidrome / OpenSubsonic 服务器")
                                 }
                             } else {
-                                Button(
-                                    onClick = onRefresh,
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.discover_retry))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = onRefresh,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(stringResource(R.string.discover_retry))
+                                    }
+                                    if (state.activeSource == MusicSourceType.NETEASE_PROXY ||
+                                        state.activeSource == MusicSourceType.QQ_PROXY ||
+                                        state.activeSource == MusicSourceType.KUGOU_PROXY
+                                    ) {
+                                        OutlinedButton(onClick = onOpenSourceSettings) {
+                                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("切换代理接口")
+                                        }
+                                    }
                                 }
                             }
                         }

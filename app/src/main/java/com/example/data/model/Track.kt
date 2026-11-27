@@ -11,79 +11,213 @@ enum class MusicSourceType(
     val displayName: String,
     val shortName: String,
     val description: String,
-    val supportsOfflineCache: Boolean
+    val supportsOfflineCache: Boolean,
+    val isChineseSource: Boolean = false
 ) {
     LOCAL(
         id = "local",
         displayName = "本地曲库",
         shortName = "本地",
         description = "设备本地导入的无损与常规音频",
-        supportsOfflineCache = false
+        supportsOfflineCache = false,
+        isChineseSource = true
     ),
-    CHINESE_CATALOG(
-        id = "cn_catalog",
-        displayName = "华语精选曲库",
-        shortName = "华语精选",
-        description = "华语流行、粤语经典、民谣与国风公开试听库（自动匹配中文同步歌词）",
-        supportsOfflineCache = true
+    NETEASE_PROXY(
+        id = "netease_proxy",
+        displayName = "网易云开源代理",
+        shortName = "网易云",
+        description = "MIT 开源社区协议（支持 Meting / NeteaseCloudMusicApi / GD 反向代理与扫码登录）",
+        supportsOfflineCache = true,
+        isChineseSource = true
+    ),
+    QQ_PROXY(
+        id = "qq_proxy",
+        displayName = "QQ 音乐开源代理",
+        shortName = "QQ音乐",
+        description = "MIT 开源社区协议（支持 QQMusicApi / Meting / GD 反向代理与扫码登录）",
+        supportsOfflineCache = true,
+        isChineseSource = true
+    ),
+    KUGOU_PROXY(
+        id = "kugou_proxy",
+        displayName = "酷狗开源代理",
+        shortName = "酷狗",
+        description = "MIT 开源社区协议（支持 KuGouMusicApi / Meting / GD 反向代理与扫码登录）",
+        supportsOfflineCache = true,
+        isChineseSource = true
     ),
     CHINESE_RADIO(
         id = "cn_radio",
         displayName = "华语开源电台",
         shortName = "华语电台",
         description = "Radio Browser 全球华语、粤语、台湾与内地 24 小时免费音乐电台",
-        supportsOfflineCache = false
+        supportsOfflineCache = false,
+        isChineseSource = true
     ),
     CHINESE_ARCHIVE(
         id = "cn_archive",
         displayName = "民乐与华语档案",
         shortName = "民乐档案",
         description = "Internet Archive 完整免费古筝、古琴、二胡与华语公版音频馆",
-        supportsOfflineCache = true
+        supportsOfflineCache = true,
+        isChineseSource = true
+    ),
+    CHINESE_CATALOG(
+        id = "cn_catalog",
+        displayName = "华语精选曲库",
+        shortName = "华语精选",
+        description = "华语流行、粤语经典、民谣与国风公开试听库（自动匹配中文同步歌词）",
+        supportsOfflineCache = true,
+        isChineseSource = true
     ),
     AUDIUS(
         id = "audius",
         displayName = "Audius 独立音乐",
         shortName = "Audius",
         description = "GitHub 开源去中心化独立音乐流媒体协议",
-        supportsOfflineCache = true
+        supportsOfflineCache = true,
+        isChineseSource = false
     ),
     INTERNET_ARCHIVE(
         id = "archive",
         displayName = "Internet Archive",
         shortName = "Archive",
         description = "国际开源公益音频档案库（含 FLAC / MP3）",
-        supportsOfflineCache = true
+        supportsOfflineCache = true,
+        isChineseSource = false
     ),
     RADIO_BROWSER(
         id = "radio",
         displayName = "全球开源电台",
         shortName = "全球电台",
         description = "Radio Browser 全球社区开源音乐频道",
-        supportsOfflineCache = false
+        supportsOfflineCache = false,
+        isChineseSource = false
     ),
     OPENSUBSONIC(
         id = "subsonic",
         displayName = "Navidrome / 自建",
         shortName = "自建源",
         description = "OpenSubsonic / Navidrome 个人开源音乐服务器",
-        supportsOfflineCache = true
+        supportsOfflineCache = true,
+        isChineseSource = true
     );
 
     companion object {
         fun fromId(id: String): MusicSourceType =
-            entries.firstOrNull { it.id == id } ?: CHINESE_CATALOG
+            entries.firstOrNull { it.id == id } ?: NETEASE_PROXY
 
         val onlineSources: List<MusicSourceType> = listOf(
-            CHINESE_CATALOG,
+            NETEASE_PROXY,
+            QQ_PROXY,
+            KUGOU_PROXY,
             CHINESE_RADIO,
             CHINESE_ARCHIVE,
+            CHINESE_CATALOG,
             AUDIUS,
             INTERNET_ARCHIVE,
             RADIO_BROWSER,
             OPENSUBSONIC
         )
+
+        val chineseOnlineSources: List<MusicSourceType> =
+            onlineSources.filter { it.isChineseSource && it != OPENSUBSONIC }
     }
+}
+
+enum class OpenProxyProtocol(
+    val id: String,
+    val displayName: String,
+    val licenseBadge: String,
+    val defaultEndpoint: String,
+    val hint: String
+) {
+    GDSTUDIO(
+        id = "gdstudio",
+        displayName = "GD 聚合代理接口",
+        licenseBadge = "社区开源代理",
+        defaultEndpoint = "https://music-api.gdstudio.xyz/api.php",
+        hint = "支持网易云/酷狗/酷我，支持 320k 与无损解析"
+    ),
+    METING(
+        id = "meting",
+        displayName = "Meting API",
+        licenseBadge = "MIT License",
+        defaultEndpoint = "https://api.injahow.cn/meting/",
+        hint = "GitHub metowolf/Meting 标准歌单与直链协议"
+    ),
+    NETEASE_ENHANCED(
+        id = "netease_enhanced",
+        displayName = "NeteaseCloudMusicApi",
+        licenseBadge = "MIT License",
+        defaultEndpoint = "https://netease-cloud-music-api.vercel.app",
+        hint = "NeteaseCloudMusicApiEnhanced 自建反代（支持扫码登录解锁完整版）"
+    ),
+    QQ_MUSIC_API(
+        id = "qq_music_api",
+        displayName = "QQMusicApi",
+        licenseBadge = "MIT License",
+        defaultEndpoint = "https://qq-music-api.vercel.app",
+        hint = "jsososo/QQMusicApi · Rain120/qq-music-api 自建反代（支持扫码/Cookie登录）"
+    ),
+    KUGOU_API(
+        id = "kugou_api",
+        displayName = "KuGouMusicApi",
+        licenseBadge = "MIT License",
+        defaultEndpoint = "https://kugou-music-api.vercel.app",
+        hint = "MakcRe/KuGouMusicApi 自建反代（支持扫码登录解锁完整版）"
+    );
+
+    companion object {
+        fun fromId(id: String): OpenProxyProtocol =
+            entries.firstOrNull { it.id == id } ?: GDSTUDIO
+
+        val neteaseSupported: List<OpenProxyProtocol> = listOf(GDSTUDIO, METING, NETEASE_ENHANCED)
+        val qqSupported: List<OpenProxyProtocol> = listOf(GDSTUDIO, METING, QQ_MUSIC_API)
+        val kugouSupported: List<OpenProxyProtocol> = listOf(GDSTUDIO, METING, KUGOU_API)
+    }
+}
+
+enum class ProxyPlatform(
+    val id: String,
+    val displayName: String,
+    val shortName: String,
+    val sourceType: MusicSourceType,
+    val loginProtocol: OpenProxyProtocol,
+    val appLaunchUri: String,
+    val webLoginUrl: String,
+    val cookieExample: String
+) {
+    NETEASE(
+        id = "netease",
+        displayName = "网易云音乐",
+        shortName = "网易云",
+        sourceType = MusicSourceType.NETEASE_PROXY,
+        loginProtocol = OpenProxyProtocol.NETEASE_ENHANCED,
+        appLaunchUri = "orpheus://",
+        webLoginUrl = "https://music.163.com/#/login",
+        cookieExample = "MUSIC_U=xxxx; __csrf=xxxx"
+    ),
+    QQ(
+        id = "tencent",
+        displayName = "QQ 音乐",
+        shortName = "QQ音乐",
+        sourceType = MusicSourceType.QQ_PROXY,
+        loginProtocol = OpenProxyProtocol.QQ_MUSIC_API,
+        appLaunchUri = "qqmusic://",
+        webLoginUrl = "https://y.qq.com/",
+        cookieExample = "uin=xxxx; qm_keyst=xxxx"
+    ),
+    KUGOU(
+        id = "kugou",
+        displayName = "酷狗音乐",
+        shortName = "酷狗",
+        sourceType = MusicSourceType.KUGOU_PROXY,
+        loginProtocol = OpenProxyProtocol.KUGOU_API,
+        appLaunchUri = "kugou://",
+        webLoginUrl = "https://www.kugou.com/",
+        cookieExample = "token=xxxx; userid=xxxx"
+    );
 }
 
 @Entity(tableName = "tracks")
